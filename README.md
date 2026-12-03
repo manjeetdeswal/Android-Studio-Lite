@@ -1,0 +1,81 @@
+# Studio Lite
+
+A lightweight Android IDE for 8 GB laptops, laid out like Android Studio. Runs on Windows, Linux and macOS.
+
+## Download
+
+Get the latest build for Windows, Linux or macOS from the
+[Releases page](https://github.com/manjeetdeswal/Android-Studio-Lite/releases). No Python needed.
+
+## Run from source
+
+```
+pip install -r requirements.txt
+python main.py                 (Windows: or double-click run_studio_lite.bat)
+```
+
+You also need a JDK 17+ (or Android Studio's bundled `jbr`) and the Android SDK platform-tools (`adb`).
+Studio Lite finds them on PATH, in `ANDROID_HOME`, in `local.properties` or in Android Studio's install folder.
+
+## What's inside
+
+| Area | Features |
+|---|---|
+| Editor | Kotlin/Java/XML/Gradle/TOML colours, line numbers, Find (Ctrl+F), auto-closing brackets and quotes, bracket matching, Ctrl+/ comment, Ctrl+D duplicate line, Alt+Shift+Up/Down move line, Ctrl+G go to line, word completion (Ctrl+Space) |
+| Navigation | Go to File (Ctrl+Shift+N, `Name:42` jumps to a line), Find in Files (Ctrl+Shift+F), Android and Project views, session restore (open files, cursors, panels) |
+| Build | Make (Ctrl+F9), Run (Shift+F10), build variants, Gradle tasks window, clickable compiler errors, "Build failed: N errors" summary |
+| Devices | Device Manager, Wi-Fi pairing, Logcat with level/text filters, crash finder (clickable stack traces), screen mirroring with scrcpy |
+| Release | Generate keystore, one-step release signing (`keystore.properties` + `.gitignore` + `build.gradle`), signed AAB/APK in one click, APK/AAB size analyzer |
+| Projects | New Project wizard (Empty Views / Empty Compose Activity), Gradle Config dialog, app icon generator |
+| Low RAM | RAM meter (system + Gradle + Kotlin daemon; click to free memory), Low-RAM Gradle settings, max 12 open tabs |
+| Git | Coloured file status, branch in the status bar, Commit (Ctrl+K), Pull (Ctrl+T), Push (Ctrl+Shift+K), history |
+| Optional | Kotlin language server (Settings, off by default, ~1 GB RAM): red error underlines + smarter completion. Install [kotlin-lsp](https://github.com/Kotlin/kotlin-lsp); command `kotlin-lsp --stdio` |
+
+Screen mirroring needs [scrcpy](https://github.com/Genymobile/scrcpy/releases). Unzip it anywhere; Studio Lite asks
+for `scrcpy.exe` the first time if it can't find it.
+
+## Build a stand-alone app
+
+```
+pip install pyinstaller
+python build_exe.py
+```
+
+Share the whole `dist/StudioLite` folder (zip it), or `dist/StudioLite.app` on macOS.
+
+## Publish a release (GitHub Actions)
+
+On GitHub: **Actions** > **Build and Release** > **Run workflow**, type a version (e.g. `2.0.0`) and run.
+It runs the tests on Windows and Linux, builds Windows x64, Linux x64, macOS Apple Silicon and macOS Intel,
+checks each build starts, and publishes them as release `v2.0.0` with download instructions.
+The builds are not code-signed, so Windows SmartScreen and macOS Gatekeeper show a warning the first time.
+
+## Tests
+
+```
+python tests/run_tests.py      (Windows: run_tests.bat)
+```
+
+The tests open the IDE against a throw-away project with fake `adb`, `gradlew`, `scrcpy` and a fake language server,
+so no phone or SDK is needed. On Linux run them under a display (for example `xvfb-run`).
+
+## Code layout
+
+| File | What it does |
+|---|---|
+| `main.py` | Starts the app |
+| `studio_lite/app.py` | Main window: tabs, background jobs, sessions, shutdown |
+| `layout.py` | Top bar, menus, status bar, tool windows, Settings |
+| `editor.py`, `editing.py` | Code editor and editing helpers (pairs, completion, line ops) |
+| `highlight.py` | Syntax colours (one regex pass per language) |
+| `project.py` | Project tree (Android/Project views), Gradle model, Gradle Config |
+| `build.py` | Gradle builds, Run/Stop, keystore, icons |
+| `devices.py` | adb, Device Manager, Logcat, crash finder, scrcpy |
+| `search.py` | Go to File, Find in Files |
+| `signing.py` | Release signing, build variants, signed AAB/APK |
+| `apk_analyzer.py` | APK/AAB size breakdown |
+| `wizard.py` | New Project templates |
+| `git_tools.py` | Git status, commit, pull, push |
+| `ram.py` | RAM meter |
+| `lsp.py` | Optional language server client |
+| `widgets.py`, `config.py`, `util.py` | Shared widgets, settings/colours, file and process helpers |

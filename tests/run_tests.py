@@ -1,0 +1,890 @@
+"""End-to-end tests: drives the real IDE against a fake Android project and fake adb/gradlew.
+
+    python tests/run_tests.py            (Windows: just run it; Linux: needs a display, e.g. xvfb-run)
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import types
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+import fixture  # noqa: E402
+
+F = fixture.create(os.path.join(tempfile.gettempdir(), "studio_lite_tests"))
+PROJ = F["proj"]
+BASE = F["base"]
+IS_WIN = os.name == "nt"
+# isolate settings + put the fake tools first on PATH *before* importing the IDE
+os.environ["HOME"] = os.environ["USERPROFILE"] = F["home"]
+os.environ["PATH"] = F["tools"] + os.pathsep + os.environ.get("PATH", "")
+SHOTS = os.path.join(BASE, "shots")
+os.makedirs(SHOTS, exist_ok=True)
+
+from tkinter import filedialog, messagebox  # noqa: E402
+import customtkinter as ctk  # noqa: E402
+from studio_lite import app as app_mod, config, util  # noqa: E402
+
+ide = types.SimpleNamespace(LiteIDE=app_mod.LiteIDE, PRIMARY_COLOR=config.PRIMARY_COLOR,
+                            SETTINGS_FILE=config.SETTINGS_FILE, MAX_TABS=config.MAX_TABS,
+                            norm_path=util.norm_path, filedialog=filedialog, messagebox=messagebox)
+assert config.SETTINGS_FILE.startswith(F["home"]), "settings must be isolated"
+
+results = []
+
+
+def check(name, cond, info=""):
+    results.append((name, bool(cond)))
+    print(("PASS " if cond else "FAIL ") + name + (("  -- " + str(info)) if not cond and info != "" else ""))
+    sys.stdout.flush()
+
+
+answers = {}
+messagebox.askyesno = lambda *a, **k: answers.get("askyesno", True)
+messagebox.askyesnocancel = lambda *a, **k: answers.get("askyesnocancel", True)
+shown = []
+for _fn in ("showerror", "showwarning", "showinfo"):
+    setattr(messagebox, _fn, (lambda kind: (lambda *a, **k: shown.append((kind, a))))(_fn))
+
+
+def pump(sec=0.3):
+    end = time.time() + sec
+    while time.time() < end:
+        app.update()
+        time.sleep(0.01)
+
+
+def wait_job(name, timeout=30):
+    end = time.time() + timeout
+    while time.time() < end:
+        pump(0.1)
+        if name not in app.jobs:
+            return True
+    return False
+
+
+def wait_for(cond, timeout=10):
+    end = time.time() + timeout
+    while time.time() < end:
+        pump(0.1)
+        if cond():
+            return True
+    return False
+
+
+def build_text():
+    return app.consoles["build"].content()
+
+
+def logcat_text():
+    return app.consoles["logcat"].content()
+
+
+def adb_calls():
+    try:
+        return open(F["adb_log"]).read()
+    except OSError:
+        return ""
+
+
+def reset_adb_log():
+    open(F["adb_log"], "w").close()
+
+
+def shot(name):
+    pump(0.4)
+    try:
+        from PIL import ImageGrab
+        ImageGrab.grab().save(os.path.join(SHOTS, name + ".png"))
+    except Exception as e:
+        print("   (screenshot skipped: %s)" % e)
+
+
+def tree_children(iid=""):
+    return [(app.tree.item(c, "text").strip(), c) for c in app.tree.get_children(iid)]
+
+
+def open_node(iid):
+    app.tree.focus(iid)
+    app.tree.item(iid, open=True)
+    app.on_tree_open()
+
+
+def find_child(parent, text_start):
+    for t, c in tree_children(parent):
+        if t.startswith(text_start):
+            return c
+    return None
+
+
+def walk(w):
+    for c in w.winfo_children():
+        yield c
+        yield from walk(c)
+
+
+def new_toplevel(before):
+    tops = [w for w in app.winfo_children() if isinstance(w, ctk.CTkToplevel) and w not in before]
+    return tops[-1] if tops else None
+
+
+def J(*parts):
+    return os.path.join(PROJ, *parts)
+
+
+MAIN_KT = J("app", "src", "main", "java", "com", "example", "demo", "MainActivity.kt")
+
+ctk.set_appearance_mode("dark")
+ctk.set_default_color_theme("blue")
+app = ide.LiteIDE()
+pump(0.6)
+check("starts with Project window + placeholder", app.active_tool["left"] == "project"
+      and app.project_placeholder.winfo_ismapped())
+check("bottom & right areas hidden at start", app.active_tool["bottom"] is None and app.active_tool["right"] is None
+      and len(app.h_paned.panes()) == 2)
+pump(1.2)
+check("toolbar device = online device only", list(app.devices) == ["Pixel 7 (emulator-5554)"], app.devices)
+check("Device Manager lists unauthorized device too", len(app.device_tree.get_children()) == 2)
+shot("01_start")
+
+app.load_project(PROJ)
+pump(0.4)
+check("project chip shows name", "proj" in app.project_chip.cget("text"))
+check("modules from settings.gradle.kts", [m[0] for m in app.modules] == [":app"], app.modules)
+check("app module detected", app.app_module == ":app" and app.module_chip.cget("text") == "app")
+
+# ---- Android view ----
+top = [t for t, _ in tree_children()]
+check("Android view top level: app + Gradle Scripts", top == ["app", "Gradle Scripts"], top)
+app_node = find_child("", "app")
+kids = [t for t, _ in tree_children(app_node)]
+check("app has manifests, kotlin+java, res", kids == ["manifests", "kotlin+java", "res"], kids)
+src = find_child(app_node, "kotlin+java"); open_node(src)
+pkgs = [t for t, _ in tree_children(src)]
+check("packages listed, main before test", pkgs == ["com.example.demo", "com.example.demo (test)"], pkgs)
+pkg = find_child(src, "com.example.demo"); open_node(pkg)
+files = [t for t, _ in tree_children(pkg)]
+check("class names without extension", "MainActivity" in files and "F1" in files, files[:5])
+res = find_child(app_node, "res"); open_node(res)
+rtypes = [t for t, _ in tree_children(res)]
+check("res grouped by type", rtypes == ["mipmap", "values"], rtypes)
+mip = find_child(res, "mipmap"); open_node(mip)
+mk = [t for t, _ in tree_children(mip)]
+grp = find_child(mip, "ic_launcher (3)"); open_node(grp) if grp else None
+check("qualifier group 'ic_launcher (3)' like AS", grp and [t for t, _ in tree_children(grp)] ==
+      ["ic_launcher.xml (anydpi-v26)", "ic_launcher.webp (hdpi)", "ic_launcher.webp (xhdpi)"], mk)
+vals = find_child(res, "values"); open_node(vals)
+check("strings.xml grouped across values-hi", any(t.startswith("strings.xml (2)") for t, _ in tree_children(vals)),
+      tree_children(vals))
+gs = find_child("", "Gradle Scripts"); open_node(gs)
+gsk = [t for t, _ in tree_children(gs)]
+check("Gradle Scripts entries", gsk[:2] == ["build.gradle.kts (Project: proj)", "build.gradle.kts (Module :app)"]
+      and "libs.versions.toml (Version Catalog)" in gsk and "settings.gradle.kts (Project Settings)" in gsk, gsk)
+
+# open a file via double-click path
+mi = find_child(pkg, "MainActivity")
+app.tree.focus(mi); app.on_tree_activate()
+pump(0.5)
+tab = app.current_tab()
+check("double-click opens file", tab is not None and tab.path.endswith("MainActivity.kt"))
+check("breadcrumb in status bar", "proj  ›  app  ›  src" in app.status_left.cget("text"),
+      app.status_left.cget("text"))
+check("status shows Ln:Col / CRLF / UTF-8 / spaces", app.status_pos.cget("text") == "1:1" and
+      app.status_eol.cget("text") == "CRLF" and app.status_enc.cget("text") == "UTF-8"
+      and app.status_indent.cget("text") == "4 spaces")
+check("window title 'project - file - app'", app.title().startswith("proj – MainActivity.kt"), app.title())
+check("tab has blue underline", app.tabbar.items[app.current_key]["bar"].cget("bg").lower() == ide.PRIMARY_COLOR.lower())
+before = tab.text.get("1.0", "end-1c")
+tab.undo()
+check("Ctrl+Z after open keeps content", tab.text.get("1.0", "end-1c") == before)
+line5 = tab.text.get("5.0", "5.end")
+tags_url = tab.text.tag_names("5.%d" % line5.index("https"))
+check("https:// in string not comment", "string" in tags_url and "comment" not in tags_url, tags_url)
+check("AS colour scheme default (no bold keywords)", app.settings["theme"] == "Android Studio Dark"
+      and str(tab.text.tag_cget("keyword", "font")) == str(app.fonts["normal"]))
+shot("02_android_view_editor")
+
+# ---- Project view ----
+app.view_var.set("Project"); app.set_project_view()
+pump(0.2)
+top = tree_children()
+check("Project view shows real folders", top[0][0] == "proj"
+      and any(t == ("gradlew.bat" if IS_WIN else "gradlew") for t, _ in tree_children(top[0][1])))
+app.view_var.set("Android"); app.set_project_view()
+check("view choice saved", json.load(open(ide.SETTINGS_FILE))["project_view"] == "Android")
+
+# ---- edit + Ctrl+S (save all) ----
+tab.text.insert("1.0", "// edited\n")
+pump(0.1)
+check("modified dot in tab + * in title", app._tab_title(tab).startswith("●") and " *" in app.title())
+app.save_all()
+raw = open(tab.path, "rb").read()
+check("save all keeps CRLF", raw.startswith(b"// edited\r\n") and b"\n" not in raw.replace(b"\r\n", b""))
+check("saved message in status bar", "Saved MainActivity.kt" in app.status_left.cget("text"))
+
+# ---- tool windows ----
+app.toggle_tool("project")
+check("Alt+1 hides Project", app.active_tool["left"] is None and len(app.h_paned.panes()) == 1)
+app.toggle_tool("project")
+check("Alt+1 shows Project again", app.active_tool["left"] == "project" and len(app.h_paned.panes()) == 2)
+app.show_tool("gradle")
+check("Gradle window on the right", app.active_tool["right"] == "gradle" and len(app.h_paned.panes()) == 3
+      and app.right_stripe.buttons["gradle"]["active"])
+app.show_tool("devices")
+check("Device Manager replaces Gradle in right area", app.active_tool["right"] == "devices"
+      and not app.right_stripe.buttons["gradle"]["active"])
+shot("03_device_manager")
+app.show_tool("gradle")
+tasks = list(app.gradle_task_items.values())
+check("gradle tasks tree", ":app:assembleDebug" in tasks and ":app:installDebug" in tasks and ":app:clean" in tasks)
+
+# ---- Make (Ctrl+F9) ----
+app.make_project()
+check("Run/Make disabled + progress while building", app.btn_run.cget("state") == "disabled" and app._progress_on)
+pump(0.1)
+check("Build window opens on build", app.active_tool["bottom"] == "build")
+check("build finished", wait_job("build"))
+pump(0.3)
+t = build_text()
+check("gradle task + plain console + ANDROID_SERIAL", ":app:assembleDebug --console=plain" in t
+      and "ANDROID_SERIAL=emulator-5554" in t, t[-400:])
+check("gradlew made executable", IS_WIN or os.access(os.path.join(PROJ, "gradlew"), os.X_OK))
+check("progress hidden + buttons back after build", not app._progress_on and app.btn_run.cget("state") == "normal")
+shot("04_build_window")
+
+# gradle task double-click
+iid = [k for k, v in app.gradle_task_items.items() if v == ":app:clean"][0]
+app.gradle_tree.focus(iid)
+app._on_gradle_task()
+check("task from Gradle window runs", wait_job("build") and ":app:clean --console=plain" in build_text())
+
+# ---- Run ----
+reset_adb_log()
+app.run_app()
+check("run finished", wait_job("build"))
+pump(0.3)
+calls = adb_calls()
+check("installDebug then launch with monkey", ":app:installDebug" in build_text()
+      and "shell monkey -p com.example.demo.debug" in calls, calls)
+
+# ---- Logcat ----
+reset_adb_log()
+app.toggle_tool("logcat")      # Alt+6: opening Logcat auto-starts it
+pump(1.5)
+calls = adb_calls()
+check("exactly ONE logcat stream started", calls.count("logcat -v threadtime") == 1, calls)
+check("logcat filtered to app pid", "--pid=4321" in calls)
+lt = logcat_text()
+check("logcat lines in Logcat window (not Build)", "error line" in lt and "error line" not in build_text())
+idx = app.consoles["logcat"].text.search("info", "1.0")
+check("Info lines green, Error lines red", idx and "lv_I" in app.consoles["logcat"].text.tag_names(idx))
+app.logcat_level.set("Error"); app._on_logcat_filter()
+pump(0.4)
+lt = logcat_text()
+check("level filter Error hides Info", "error line" in lt and " I MyTag" not in lt)
+app.logcat_level.set("Verbose")
+app.logcat_filter.insert(0, "line 3"); app._on_logcat_filter()
+pump(0.2)
+lt = [l for l in logcat_text().splitlines() if l.strip()]
+check("text filter re-filters existing lines", lt and all("line 3" in l for l in lt), lt[:3])
+shot("05_logcat")
+app.logcat_filter.delete(0, "end"); app._on_logcat_filter()
+proc = app.procs.get("logcat")
+app.toggle_logcat()
+pump(0.4)
+check("logcat stop kills process", proc is not None and proc.poll() is not None and "Start" in app.btn_logcat.cget("text"))
+
+# ---- Save | Tools | Config buttons ----
+order = [w for w in app.top_bar.pack_slaves() if isinstance(w, ctk.CTkButton) and w.pack_info()["side"] == "left"]
+names = [w.cget("text") for w in order]
+i = names.index("Save")
+check("Save, Tools, Config sit together after project name", names[i:i + 3] == ["Save", "Tools  \u25be", "Config"]
+      and "proj" in names[i - 1], names)
+check("no Tools in menu bar any more", "Tools" not in names and "Tools" not in app.menus)
+tl = [app.tools_menu.entrycget(k, "label") for k in range(app.tools_menu.index("end") + 1)
+      if app.tools_menu.type(k) != "separator"]
+check("Tools dropdown items", {"Generate Keystore (.jks)...", "Generate App Icons...", "Low-RAM Gradle Settings...",
+                                "Stop Gradle Daemons (free RAM)", "Offline Gradle Builds",
+                                "Pair Device Using Wi-Fi..."} <= set(tl), tl)
+off_idx = [k for k in range(app.tools_menu.index("end") + 1) if app.tools_menu.type(k) == "checkbutton"][0]
+app.tools_menu.invoke(off_idx)
+check("Offline toggle in Tools menu saves setting", app.settings["gradle_offline"] is True
+      and json.load(open(ide.SETTINGS_FILE))["gradle_offline"] is True)
+app.tools_menu.invoke(off_idx)
+check("gradle panel has no tool buttons", not [w for w in app.tool_windows["gradle"]["body"].winfo_children()
+                                               if isinstance(w, (ctk.CTkButton, ctk.CTkSwitch))])
+tab2 = app.current_tab(); tab2.text.insert("end", "\n")
+app.btn_save.invoke()
+check("Save button saves", not tab2.is_modified())
+app.tools_menu.post(app.btn_tools.winfo_rootx(), app.btn_tools.winfo_rooty() + app.btn_tools.winfo_height())
+shot("08_tools_dropdown")
+app.tools_menu.unpost()
+
+# ---- Config dialog ----
+app.btn_config.invoke()
+pump(0.4)
+e = app._project_structure_entries
+check("Project Structure shows values", [e[k].get() for k in ("versionCode", "versionName", "minSdk", "compileSdk",
+                                                                "targetSdk")] == ["3", "1.2", "24", "34", "34"])
+shot("06_config_dialog")
+gtab = app.open_file(J("app", "build.gradle.kts"))
+e["versionCode"].delete(0, "end"); e["versionCode"].insert(0, "4")
+e["versionName"].delete(0, "end"); e["versionName"].insert(0, "1.3")
+ok = app.update_gradle({k: v.get() for k, v in e.items()}, parent=app._project_structure_win)
+content = open(J("app", "build.gradle.kts")).read()
+check("Project Structure writes build.gradle", ok and "versionCode = 4" in content and 'versionName = "1.3"' in content
+      and "versionCode = 999" in content)
+check("open build.gradle tab reloaded", "versionCode = 4" in gtab.text.get("1.0", "end"))
+shown.clear()
+check("invalid value rejected", not app.update_gradle({"versionCode": "abc"}) and shown)
+app._project_structure_win.destroy()
+
+# ---- keystore (real keytool) ----
+if util.find_keytool():
+    app.consoles["build"].clear()
+    before_tops = set(w for w in app.winfo_children() if isinstance(w, ctk.CTkToplevel))
+    app.generate_keystore()
+    pump(0.4)
+    win = [w for w in app.winfo_children() if isinstance(w, ctk.CTkToplevel) and w not in before_tops][-1]
+    entries = [w for w in walk(win) if isinstance(w, ctk.CTkEntry)]
+    for en, v in zip(entries, ["upload", "S3cr3t\"pa$s%", "S3cr3t\"pa$s%", "25", "Sam, Kumar", "Lite Apps", "Pune", "MH", "in"]):
+        en.delete(0, "end"); en.insert(0, v)
+    [w for w in walk(win) if isinstance(w, ctk.CTkButton) and w.cget("text") == "Generate .jks"][0].invoke()
+    check("keytool done", wait_job("keytool", 60))
+    pump(0.3)
+    check("keystore created, password never shown", os.path.isfile(os.path.join(PROJ, "release-key.jks"))
+          and "S3cr3t" not in build_text(), build_text()[-500:])
+
+else:
+    print('SKIP keystore test (no keytool)')
+
+# ---- icons ----
+ide.filedialog.askopenfilename = lambda *a, **k: os.path.join(BASE, "src_icon.png")
+answers["askyesnocancel"] = True
+app.generate_icons()
+r = J("app", "src", "main", "res")
+check("icons generated, webp + adaptive moved", os.path.isfile(r + "/mipmap-xxxhdpi/ic_launcher_round.png")
+      and not os.path.exists(r + "/mipmap-hdpi/ic_launcher.webp")
+      and not os.path.exists(r + "/mipmap-anydpi-v26/ic_launcher.xml"))
+
+# ---- low RAM ----
+app.apply_low_ram_gradle()
+props = open(os.path.join(PROJ, "gradle.properties")).read()
+check("low-RAM gradle props", "-Xmx2048m" in props and "-Xmx4g" not in props and "android.useAndroidX=true" in props)
+
+# ---- menus exist and invoke ----
+labels = [app.menus["Build"].entrycget(i, "label") for i in range(app.menus["Build"].index("end") + 1)
+          if app.menus["Build"].type(i) not in ("separator",)]
+check("Build menu like AS", labels[:3] == ["Make Project", "Clean Project", "Rebuild Project"], labels)
+app._fill_project_menu()
+check("recent projects in project menu", any("proj" in (app.project_menu.entrycget(i, "label") or "")
+                                             for i in range(3, app.project_menu.index("end") + 1)))
+
+# ---- tab limit, Ctrl+Tab ----
+for i in range(1, 15):
+    app.open_file(J("app", "src", "main", "java", "com", "example", "demo", "F%d.kt" % i))
+pump(0.2)
+check("tabs capped", len(app.tabs) <= ide.MAX_TABS and len(app.tabbar.items) == len(app.tabs))
+prev = app.tab_lru[-2]
+app.switch_to_previous_tab()
+check("Ctrl+Tab goes to previous tab", app.current_key == prev)
+
+# ---- big file speed ----
+big = J("app", "src", "main", "java", "com", "example", "demo", "Big.kt")
+with open(big, "w") as f:
+    for i in range(4500):
+        f.write('    val x%d = "value %d" // comment %d\n    fun f%d(a: Int) = a + %d\n' % (i, i, i, i, i))
+bt = app.open_file(big)
+t0 = time.time(); bt.highlight(); dt = time.time() - t0
+check("9k-line highlight fast (%.2fs)" % dt, dt < 1.5)
+
+# final screenshot: AS-like full layout
+app.select_tab(ide.norm_path(MAIN_KT)) \
+    if ide.norm_path(MAIN_KT) in app.tabs else \
+    app.open_file(MAIN_KT)
+app.show_tool("build"); app.show_tool("gradle")
+app.refresh_tree()
+app.update_idletasks(); pump(0.3)
+check("active tab visible in tab bar", app.tabbar.items[app.current_key]["frame"].winfo_x() - app.tabbar.canvas.canvasx(0) >= -1 and app.tabbar.items[app.current_key]["frame"].winfo_x() + app.tabbar.items[app.current_key]["frame"].winfo_width() - app.tabbar.canvas.canvasx(0) <= app.tabbar.canvas.winfo_width() + 1)
+shot("07_full_layout")
+
+# ==== NEW FEATURE TESTS ====
+# ---- #4 editor basics ----
+E = types.SimpleNamespace
+ed = app.open_file(J("app", "src", "main", "java", "com", "example", "demo", "F1.kt"))
+t = ed.text
+def set_text(s, cursor="end-1c"):
+    t.delete("1.0", "end"); t.insert("1.0", s); t.mark_set("insert", cursor); ed.highlight(); pump(0.05)
+set_text("fun a")
+ed._on_open_pair(E(char="("))
+check("auto-close ( inserts pair, cursor inside", t.get("1.0", "end-1c") == "fun a()" and t.index("insert") == "1.6")
+ed._on_close_char(E(char=")"))
+check("typing ) over auto-closer moves past it", t.get("1.0", "end-1c") == "fun a()" and t.index("insert") == "1.7")
+set_text("val s = ")
+ed._on_open_pair(E(char='"'))
+check('auto-close "', t.get("1.0", "end-1c") == 'val s = ""')
+set_text("// don")
+ed._on_open_pair(E(char="'"))
+check("no pair for apostrophe after a letter", ed._on_open_pair(E(char="'")) is None)
+set_text("hello", "1.0"); t.tag_add("sel", "1.0", "1.5")
+ed._on_open_pair(E(char="("))
+check("wrap selection in ( )", t.get("1.0", "end-1c") == "(hello)")
+set_text("f()", "1.2")
+ed._on_backspace(E())
+check("backspace inside () deletes both", t.get("1.0", "end-1c") == "f")
+set_text("        x", "1.8")
+ed._on_backspace(E())
+check("backspace in indent goes to previous tab stop", t.get("1.0", "end-1c") == "    x")
+set_text("fun a() {\n    \n", "2.4")
+ed._on_close_char(E(char="}"))
+check("} on blank line outdents", t.get("2.0", "2.end") == "}")
+set_text('fun a(b: Int) { val s = "(" ; c(d[0]) }', "1.14")
+ed._match_brackets()
+r = [str(x) for x in t.tag_ranges("bracket")]
+check("bracket match ignores '(' inside string", r == ["1.14", "1.15", "1.38", "1.39"], r)
+set_text("a\n    b\nc", "2.2"); t.tag_add("sel", "1.0", "2.end")
+ed.toggle_comment()
+check("Ctrl+/ comments selected lines", t.get("1.0", "end-1c") == "// a\n//     b\nc", repr(t.get("1.0", "end-1c")))
+t.tag_add("sel", "1.0", "2.end"); ed.toggle_comment()
+check("Ctrl+/ again uncomments", t.get("1.0", "end-1c") == "a\n    b\nc")
+set_text("one\ntwo", "1.1")
+ed.duplicate()
+check("Ctrl+D duplicates line", t.get("1.0", "end-1c") == "one\none\ntwo" and t.index("insert") == "2.1")
+set_text("one\ntwo\nthree", "3.2")
+ed.move_lines(-1)
+check("Alt+Shift+Up moves line up", t.get("1.0", "end-1c") == "one\nthree\ntwo" and t.index("insert") == "2.2")
+ed.move_lines(1)
+check("Alt+Shift+Down moves it back", t.get("1.0", "end-1c") == "one\ntwo\nthree")
+app.ask_string = lambda title, prompt: "3:2"
+set_text("a\nb\nccc", "1.0")
+ed.goto_line_dialog()
+check("Ctrl+G go to line:col", t.index("insert") == "3.1")
+# completion: words from open files + keywords
+set_text("val counterValue = 1\nval counterTotal = 2\ncou", "end-1c")
+ed._completion_after_key(E(char="u", keysym="u"))
+pump(0.1)
+check("completion popup shows matching words", ed.completion.visible()
+      and ed.completion.items[:2] == ["counterTotal", "counterValue"], ed.completion.items)
+ed.completion.move(1)
+ed._on_return()
+check("Enter accepts completion", t.get("3.0", "3.end") == "counterValue", t.get("3.0", "3.end"))
+set_text("ov", "end-1c")
+ed.complete()
+check("keywords offered (override)", ed.completion.visible() and "override" in ed.completion.items)
+ed._on_escape()
+check("Esc closes popup", not ed.completion.visible())
+t.edit_modified(False)
+ed.reload()
+app.close_tab(app.current_key)
+
+
+# ---- #1 clickable build errors ----
+P = util.parse_build_link
+check("parse Kotlin K2 file:/// error", P("e: file:///C:/p/app/A.kt:12:5 Unresolved")[3:] == (12, 5)
+      and P("e: file:///C:/p/app/A.kt:12:5 x")[2].replace("\\", "/").endswith("C:/p/app/A.kt"))
+check("parse Kotlin K1 error with Windows path", P(r"e: C:\p\app\A.kt: (7, 3): Unresolved")[2:] == (r"C:\p\app\A.kt", 7, 3))
+check("parse javac error", P(r"C:\p\B.java:42: error: cannot find symbol")[2:4] == (r"C:\p\B.java", 42))
+check("parse AAPT error", P(r"ERROR: C:\p\res\layout\a.xml:9: AAPT: error: attribute x not found")[2:4]
+      == (r"C:\p\res\layout\a.xml", 9))
+check("parse Gradle script error", P("Build file '/p/app/build.gradle.kts' line: 15")[2:4] == ("/p/app/build.gradle.kts", 15))
+check("plain lines are not links", P("> Task :app:compileDebugKotlin") is None)
+open(J(".fake_fail"), "w").close()
+app.make_project()
+check("failing build finished", wait_job("build"))
+pump(0.3)
+os.remove(J(".fake_fail"))
+bt = app.consoles["build"].text
+ranges = bt.tag_ranges("link")
+check("error + warning paths underlined", len(ranges) == 4, [str(r) for r in ranges])
+check("status says build failed with 1 error", "Build failed: 1 error" in app.status_left.cget("text"),
+      app.status_left.cget("text"))
+bt.see(ranges[0]); pump(0.1)
+x, y, _, _ = bt.bbox(ranges[0])
+app.consoles["build"]._click_link(types.SimpleNamespace(x=x + 2, y=y + 2))
+pump(0.2)
+tab = app.current_tab()
+check("click on error opens file at line:col", tab and tab.path == MAIN_KT and tab.text.index("insert") == "6.18",
+      tab and tab.text.index("insert"))
+
+# ---- #2 Logcat crash finder ----
+wait_for(lambda: "MainActivity.kt" in app.files_by_name)
+check("project file index built", "MainActivity.kt" in app.files_by_name)
+open(F["crash_flag"], "w").close()
+app.clear_logcat()
+app.show_tool("logcat")
+check("crash appears in Logcat", wait_for(lambda: "FATAL EXCEPTION" in logcat_text(), 10))
+os.remove(F["crash_flag"])
+pump(0.3)
+lt = app.consoles["logcat"].text
+pos = lt.search("FATAL EXCEPTION", "1.0")
+check("crash line highlighted", pos and "crash" in lt.tag_names(pos))
+check("crash counter in Logcat header", "1 crash" in app.crash_label.cget("text"), app.crash_label.cget("text"))
+check("status names the exception", "NullPointerException: boom" in app.status_left.cget("text"),
+      app.status_left.cget("text"))
+links = lt.tag_ranges("link")
+linked = [lt.get(links[i], links[i + 1]) for i in range(0, len(links), 2)]
+check("own-code frame linked, framework frame not", "MainActivity.kt:6" in linked
+      and not any("Activity.java" in l for l in linked), linked)
+app.toggle_logcat()
+app.select_tab(app.tab_lru[0]) if len(app.tab_lru) > 1 else None
+i = linked.index("MainActivity.kt:6")
+lt.see(links[2 * i]); pump(0.1)
+x, y, _, _ = lt.bbox(links[2 * i])
+app.consoles["logcat"]._click_link(types.SimpleNamespace(x=x + 2, y=y + 2))
+pump(0.2)
+check("click on stack frame opens line 6", app.current_tab().path == MAIN_KT
+      and app.current_tab().text.index("insert").startswith("6."))
+app.jump_to_crash()
+check("jump to crash selects it", lt.tag_ranges("sel") and "FATAL" in lt.get("sel.first", "sel.last"))
+shot("09_crash_links")
+
+# ---- #3 Go to File / Find in Files ----
+from studio_lite import search as search_mod  # noqa: E402
+check("fuzzy: prefix beats subsequence", search_mod.fuzzy_score("main", "MainActivity.kt")
+      > search_mod.fuzzy_score("main", "DomainModel.kt"))
+check("fuzzy: 'mact' finds MainActivity", search_mod.fuzzy_score("mact", "MainActivity.kt") is not None)
+wait_for(lambda: len(app.file_index) > 10)
+app.goto_file()
+pump(0.3)
+win, entry, lb, refresh, accept = app._goto_file_ui
+entry.insert(0, "mainact:4")
+refresh(types.SimpleNamespace(keysym="4"))
+check("Go to File lists MainActivity first", lb.get(0).strip().startswith("MainActivity.kt"), lb.get(0))
+shot("10_goto_file")
+accept()
+pump(0.2)
+check("Go to File opens at :line", app.current_tab().path == MAIN_KT and app.current_tab().text.index("insert") == "4.0")
+app.find_in_files()
+pump(0.3)
+fwin, q, mask, case_var, regex_var, word_var, go = app._find_ui
+q.delete(0, "end"); q.insert(0, "hello")
+go()
+check("Find in Files results", wait_for(lambda: "match" in app.find_summary.cget("text"), 10)
+      and "1 file" in app.find_summary.cget("text"), app.find_summary.cget("text"))
+check("Find window shown at bottom", app.active_tool["bottom"] == "find")
+hits = [(k, v) for k, v in app.find_hits.items() if app.find_tree.parent(k)]
+check("hit rows show line numbers", hits and app.find_tree.item(hits[0][0], "text").strip().startswith("7:"),
+      hits and app.find_tree.item(hits[0][0], "text"))
+app.find_tree.focus(hits[0][0]); app._open_find_hit()
+check("double-click opens the hit", app.current_tab().text.index("insert").startswith("7."))
+app.find_in_files(); pump(0.2)
+fwin, q, mask, case_var, regex_var, word_var, go = app._find_ui
+q.delete(0, "end"); q.insert(0, r"versionCode\s*=\s*\d+"); regex_var.set(True); mask.delete(0, "end"); mask.insert(0, "*.kts")
+go()
+check("regex search with file mask", wait_for(lambda: "match" in app.find_summary.cget("text"), 10)
+      and "2 matches in 1 file" in app.find_summary.cget("text"), app.find_summary.cget("text"))
+shot("11_find_in_files")
+
+# ---- #5 RAM meter ----
+from studio_lite import ram as ram_mod  # noqa: E402
+snap = ram_mod.memory_snapshot()
+check("system RAM measured", snap["total"] and snap["used"] and snap["used"] < snap["total"])
+fake = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)",
+                         "org.gradle.launcher.daemon.bootstrap.GradleDaemon"])
+time.sleep(0.5)
+snap = ram_mod.memory_snapshot()
+check("Gradle daemon detected", snap["gradle"] > 0 and any(p == fake.pid for p, _, _ in snap["procs"]), snap["procs"])
+app._update_ram(snap)
+check("status bar shows RAM + Gradle", app.ram_label.cget("text").startswith("RAM ")
+      and "Gradle" in app.ram_label.cget("text"), app.ram_label.cget("text"))
+shot("12_ram_meter")
+app.kill_build_processes()
+check("kill Gradle/Kotlin processes", wait_for(lambda: fake.poll() is not None, 5)
+      and "Killed 1 process" in app.status_left.cget("text"), app.status_left.cget("text"))
+
+# ---- #6 scrcpy ----
+check("scrcpy found on PATH", app.find_scrcpy() and "scrcpy" in os.path.basename(app.find_scrcpy()).lower())
+app.mirror_screen()
+check("scrcpy job ran", wait_job("scrcpy", 15))
+log = open(F["scrcpy_log"]).read()
+check("scrcpy started for selected device, light settings, same adb",
+      "-s emulator-5554 --max-size 1024 --max-fps 30 --stay-awake" in log and "ADB=" in log
+      and "adb" in log.split("ADB=")[1].lower(), log)
+
+# ---- #7 optional Kotlin language server ----
+check("language server off by default", app.lsp is None and config.DEFAULT_SETTINGS["lsp_enabled"] is False)
+before = set(w for w in app.winfo_children() if isinstance(w, ctk.CTkToplevel))
+app.open_settings()
+pump(0.3)
+swin, lsp_var, lsp_cmd = app._settings_ui
+lsp_var.set(True)
+lsp_cmd.delete(0, "end"); lsp_cmd.insert(0, F["lsp_cmd"])
+[w for w in walk(swin) if isinstance(w, ctk.CTkButton) and w.cget("text") == "OK"][0].invoke()
+check("enabling it in Settings starts the server", wait_for(lambda: app.lsp is not None and app.lsp.ready, 10))
+tab = app.open_file(MAIN_KT)
+tab.text.insert("7.0", "    val x = ERROR_HERE\n")
+tab._on_key_release(types.SimpleNamespace(char="E", keysym="E"))
+check("diagnostic underline arrives", wait_for(lambda: tab.text.tag_ranges("lsp_error"), 5),
+      [str(x) for x in tab.text.tag_ranges("lsp_error")])
+tab.text.mark_set("insert", "7.14"); tab._update_cursor()
+check("error message shown at cursor", "Unresolved reference: ERROR_HERE" in app.status_left.cget("text"),
+      app.status_left.cget("text"))
+shot("13_lsp_error")
+tab.text.insert("8.0", "    sav\n"); tab.text.mark_set("insert", "8.7")
+tab.complete(force=True)
+check("completion merges server items", wait_for(lambda: tab.completion.visible()
+                                                 and "savedInstanceState" in tab.completion.items, 5),
+      tab.completion.items)
+tab.completion.hide()
+proc = app.lsp.proc
+app.settings["lsp_enabled"] = False
+app.stop_lsp()
+check("server shuts down", wait_for(lambda: proc.poll() is not None, 5) and not tab.text.tag_ranges("lsp_error"))
+tab.text.edit_modified(False); tab.reload()
+
+# ---- #8 signing, variants, signed builds ----
+from studio_lite import signing as sg, apk_analyzer as az  # noqa: E402
+kts_src = fixture.APP_GRADLE
+wired = sg.wire_signing(kts_src, kts=True)
+check("KTS: loader after plugins, signingConfigs first in android, release uses it",
+      wired.index("val keystoreProperties") > wired.index("plugins {")
+      and wired.index("signingConfigs {") < wired.index("buildTypes {")
+      and 'release {\n            signingConfig = signingConfigs.getByName("release")' in wired
+      and "initWith(getByName(\"debug\"))" in wired)
+check("KTS: running again changes nothing", sg.wire_signing(wired, kts=True) == wired)
+groovy = "plugins {\n    id 'com.android.application'\n}\nandroid {\n    namespace 'a.b'\n    buildTypes {\n" \
+         "        release {\n            minifyEnabled false // '{' in a comment\n        }\n    }\n}\n"
+gw = sg.wire_signing(groovy, kts=False)
+check("Groovy: wired with Groovy syntax", "def keystoreProperties = new Properties()" in gw
+      and "release {\n            signingConfig signingConfigs.release" in gw and "storeFile rootProject.file(" in gw)
+gw2 = sg.wire_signing("android {\n    namespace 'a.b'\n}\n", kts=False)
+check("Groovy without buildTypes gets one", "buildTypes {\n        release {\n            signingConfig signingConfigs.release"
+      in gw2 and gw2.rstrip().endswith("}"))
+try:
+    sg.wire_signing("android {\n signingConfigs { create(\"x\") { } }\n}", kts=True)
+    check("existing signingConfigs left alone", False)
+except sg.SigningError:
+    check("existing signingConfigs left alone", True)
+check("variants from buildTypes", sg.parse_variants(kts_src) == ["debug", "release", "staging"],
+      sg.parse_variants(kts_src))
+flv = 'android {\n buildTypes { release { } }\n flavorDimensions += "tier"\n productFlavors {\n create("free") { }\n create("pro") { }\n }\n}'
+check("variants with one flavor dimension", sg.parse_variants(flv) == ["freeDebug", "freeRelease", "proDebug", "proRelease"],
+      sg.parse_variants(flv))
+check("properties escaping", sg.props_escape("a\\bé") == "a\\\\b\\u00e9")
+check("toolbar variant dropdown", app.variants == ["debug", "release", "staging"] and app.variant() == "debug")
+app.variant_var.set("staging"); app._on_variant_selected("staging")
+app.make_project()
+check("Make uses selected variant", wait_job("build") and ":app:assembleStaging --console=plain" in build_text())
+app.variant_var.set("debug"); app._on_variant_selected("debug")
+jks = J("release-key.jks")
+if not os.path.isfile(jks):
+    open(jks, "wb").write(b"dummy")
+pwd = 'S3cr3t"pa$s%'
+app.signing_dialog(); pump(0.3)
+swin, entries, go = app._signing_ui
+entries["Keystore (.jks)"].delete(0, "end"); entries["Keystore (.jks)"].insert(0, jks)
+entries["Password"].insert(0, pwd)
+go(); pump(0.3)
+props = open(J("keystore.properties")).read()
+check("keystore.properties written (relative path)", "storeFile=release-key.jks" in props and "keyAlias=upload" in props
+      and "storePassword=" + pwd in props)
+gi = open(J(".gitignore")).read()
+check(".gitignore protects secrets", "keystore.properties" in gi and "*.jks" in gi)
+check("build.gradle.kts wired + signing ready", app.signing_ready()
+      and "signingConfigs.getByName(\"release\")" in open(J("app", "build.gradle.kts")).read())
+sg.ensure_gitignore(PROJ)
+check(".gitignore not duplicated", open(J(".gitignore")).read().count("keystore.properties") == 1)
+app.build_signed("bundle")
+check("one-click signed AAB", wait_job("build") and ":app:bundleRelease --console=plain" in build_text()
+      and "app-release.aab" in build_text())
+app.build_signed("apk")
+check("one-click signed APK", wait_job("build") and ":app:assembleRelease" in build_text())
+
+# ---- #9 APK analyzer ----
+apk = J("app", "build", "outputs", "apk", "release", "app-release.apk")
+aab = J("app", "build", "outputs", "bundle", "release", "app-release.aab")
+res = az.analyze(apk)
+cats = res["categories"]
+check("APK: categories", {"Code (dex)", "Native libraries", "Resources (res)", "Resource table", "Assets",
+                          "Signature (META-INF)"} <= set(cats), list(cats))
+check("APK: ABI group", "arm64-v8a" in cats["Native libraries"]["groups"])
+tips = az.size_tips(res, False)
+check("APK: tips mention ABIs/AAB and R8", any("App Bundle" in t for t in tips) and any("R8" in t for t in tips), tips)
+resb = az.analyze(aab)
+check("AAB: module folders understood", "Code (dex)" in resb["categories"] and "Native libraries" in resb["categories"]
+      and "Other" not in resb["categories"], list(resb["categories"]))
+filedialog.askopenfilename = lambda *a, **k: apk
+app.analyze_apk()
+pump(0.3)
+awin, atree, _ = app._analysis_ui
+check("analyzer window lists categories", len(atree.get_children()) >= 6)
+atree.item(atree.get_children()[0], open=True)
+shot("14_apk_analyzer")
+awin.destroy()
+
+# ---- #10 New Project wizard ----
+import xml.etree.ElementTree as ET  # noqa: E402
+from studio_lite import wizard as wz  # noqa: E402
+for template in wz.TEMPLATES:
+    files = wz.project_files("Sam's App & Co", "com.example.newapp", 24, template)
+    ok_xml = True
+    for rel, text in files.items():
+        if rel.endswith(".xml"):
+            try:
+                ET.fromstring(text.encode("utf-8"))
+            except ET.ParseError as e:
+                ok_xml = False
+                print("   bad xml", rel, e)
+    check("%s: all XML files parse" % template, ok_xml)
+    try:
+        import tomllib
+        toml = tomllib.loads(files["gradle/libs.versions.toml"])
+        refs_ok = all(v.get("version.ref", v.get("version", {}).get("ref") if isinstance(v.get("version"), dict) else None)
+                      in toml["versions"] or "version" not in v for v in toml["libraries"].values())
+        check("%s: version catalog is valid TOML" % template, toml["versions"]["agp"] == wz.VERSIONS["agp"]
+              and "android-application" in toml["plugins"])
+    except ImportError:
+        print("   SKIP TOML check (Python < 3.11)")
+    gradle = files["app/build.gradle.kts"]
+    used = set(re.findall(r"libs\.([\w.]+)", gradle + files["build.gradle.kts"]))
+    toml_text = files["gradle/libs.versions.toml"]
+    defined = {k.replace("-", ".") for k in re.findall(r"^([\w-]+) = \{", toml_text, re.M)}
+    defined |= {"plugins." + k.replace("-", ".") for k in re.findall(r"^([\w-]+) = \{ id", toml_text, re.M)}
+    check("%s: every libs.* reference exists in the catalog" % template, used <= defined, used - defined)
+    check("%s: MainActivity in package folder" % template,
+          "app/src/main/java/com/example/newapp/MainActivity.kt" in files
+          and files["app/src/main/java/com/example/newapp/MainActivity.kt"].startswith("package com.example.newapp"))
+check("Compose template enables compose", "compose = true" in wz.project_files("A", "a.b", 24, wz.TEMPLATES[1])
+      ["app/build.gradle.kts"])
+check("package suggestion", wz.suggest_package("My Cool App!") == "com.example.mycoolapp")
+# session: remember where we are in the fixture project before switching
+main_tab = app.open_file(MAIN_KT)
+main_tab.text.mark_set("insert", "5.3")
+before_tabs = {t.path for t in app.tabs.values()}
+app.new_project_dialog(); pump(0.3)
+wwin, template_var, name_e, pkg_e, loc_e, min_var, create = app._wizard_ui
+name_e.delete(0, "end"); name_e.insert(0, "Hello World App")
+name_e._entry.focus_force(); pump(0.1)
+name_e._entry.event_generate("<KeyRelease>", keysym="p")  # real typing lands on the inner entry
+pump(0.1)
+check("wizard fills package + folder from the name", pkg_e.get() == "com.example.helloworldapp"
+      and loc_e.get().endswith("HelloWorldApp"), (pkg_e.get(), loc_e.get()))
+newp = os.path.join(BASE, "HelloWorldApp")
+loc_e.delete(0, "end"); loc_e.insert(0, newp)
+template_var.set(wz.TEMPLATES[1])
+shot("15_new_project")
+create()
+pump(0.3)
+check("new project opened", app.project_path == newp and os.path.isfile(os.path.join(newp, "app", "build.gradle.kts")))
+check("launcher icons generated", os.path.isfile(os.path.join(newp, "app", "src", "main", "res", "mipmap-xxxhdpi",
+                                                               "ic_launcher_round.png")))
+check("wrapper job finished", wait_job("new-project", 60))
+jar = os.path.join(newp, "gradle", "wrapper", "gradle-wrapper.jar")
+if os.path.isfile(jar):
+    import zipfile
+    check("gradle wrapper installed (jar + scripts)", zipfile.is_zipfile(jar) and os.path.isfile(os.path.join(newp, "gradlew.bat"))
+          and (IS_WIN or os.access(os.path.join(newp, "gradlew"), os.X_OK)))
+else:
+    print("   NOTE: wrapper not downloaded (offline?):", build_text()[-300:])
+check("new project tree shows app + Gradle Scripts", [t for t, _ in tree_children()] == ["app", "Gradle Scripts"])
+
+# ---- #11 session restore ----
+app.load_project(PROJ)
+pump(0.4)
+check("session restored: same files reopened", {t.path for t in app.tabs.values()} == before_tabs
+      and app.current_tab() is not None, ({t.path for t in app.tabs.values()} ^ before_tabs))
+check("session restored: cursor position", app.tabs[ide.norm_path(MAIN_KT)].text.index("insert") == "5.3",
+      app.tabs[ide.norm_path(MAIN_KT)].text.index("insert"))
+app.show_tool("gradle"); app.show_tool("logcat"); app.toggle_logcat() if app.logcat_on else None
+app.save_layout()
+saved_layout = json.load(open(ide.SETTINGS_FILE))["layout"]
+check("panel layout saved", saved_layout["active"] == {"left": "project", "right": "gradle", "bottom": "logcat"},
+      saved_layout)
+
+# ---- #12 Git ----
+import shutil  # noqa: E402
+if shutil.which("git"):
+    for k, v in (("GIT_AUTHOR_NAME", "Test"), ("GIT_AUTHOR_EMAIL", "t@example.com"),
+                 ("GIT_COMMITTER_NAME", "Test"), ("GIT_COMMITTER_EMAIL", "t@example.com")):
+        os.environ[k] = v
+    from studio_lite import git_tools as gt  # noqa: E402
+    app.git_init()
+    check("git init + detected", app.git_root and os.path.samefile(app.git_root, PROJ))
+    gt.run_git(PROJ, "add", "-A"); gt.run_git(PROJ, "commit", "-m", "initial")
+    gt.run_git(PROJ, "branch", "-M", "main")
+    tab = app.open_file(MAIN_KT)
+    tab.text.insert("1.0", "// git change\n"); tab.save()
+    newfile = J("app", "src", "main", "java", "com", "example", "demo", "NewThing.kt")
+    open(newfile, "w").write("class NewThing\n")
+    app.refresh_tree()
+    app.refresh_git()
+    check("status: modified + unversioned", wait_for(lambda: app.git_status.get(ide.norm_path(MAIN_KT)) == "M"
+                                                     and app.git_status.get(ide.norm_path(newfile)) == "?", 10),
+          app.git_status)
+    check("branch in status bar", "main" in app.branch_label.cget("text") and "(2)" in app.branch_label.cget("text"),
+          app.branch_label.cget("text"))
+    app.view_var.set("Project"); app.set_project_view()
+    root_iid = app.tree.get_children()[0]
+    def find_path(target, iid=""):
+        for c in app.tree.get_children(iid):
+            n = app.tree_nodes.get(c)
+            if n and n["path"] and ide.norm_path(n["path"]) == ide.norm_path(target):
+                return c
+            if n and n["path"] and ide.norm_path(target).startswith(ide.norm_path(n["path"]) + os.sep):
+                open_node(c)
+                r = find_path(target, c)
+                if r:
+                    return r
+        return None
+    pump(0.2)
+    mi = find_path(MAIN_KT); ni = find_path(newfile); app_dir = find_path(J("app"))
+    check("tree colours: modified blue, unversioned red, folder blue",
+          app.tree.item(mi, "tags") == ("git_m",) and app.tree.item(ni, "tags") == ("git_u",)
+          and app.tree.item(app_dir, "tags") == ("git_m",), (app.tree.item(mi, "tags"), app.tree.item(ni, "tags")))
+    shot("16_git_tree")
+    _, _, gpaths = gt.parse_status(PROJ, gt.run_git(PROJ, "status", "--porcelain=v1", "-z", "-b",
+                                                     "--untracked-files=all")[1], with_paths=True)
+    check("git paths keep their real case (Windows pathspecs are case-sensitive)",
+          "app/src/main/java/com/example/demo/NewThing.kt" in gpaths.values(), list(gpaths.values()))
+    app.git_commit_dialog(); pump(0.3)
+    cwin, ctree, checked, msg, commit = app._commit_ui
+    for iid, (on, rel) in list(checked.items()):
+        if rel.endswith("NewThing.kt"):
+            checked[iid][0] = False
+    msg.insert("1.0", "Change MainActivity")
+    shot("17_commit_dialog")
+    commit()
+    check("commit job ran", wait_job("git", 30))
+    rc, logout = gt.run_git(PROJ, "log", "--oneline", "-1")
+    check("commit created with message, unticked file left out", "Change MainActivity" in logout
+          and wait_for(lambda: list(app.git_status.values()) == ["?"], 10), (logout, app.git_status))
+    remote = os.path.join(BASE, "remote.git")
+    fixture.rmtree(remote)
+    subprocess.run(["git", "init", "--bare", "-q", "--initial-branch=main", remote])
+    gt.run_git(PROJ, "remote", "add", "origin", remote)
+    app.git_push()
+    check("push (sets upstream on first push)", wait_job("git", 30)
+          and gt.run_git(remote, "log", "--oneline", "-1", "main")[1].strip().endswith("Change MainActivity")
+          and "exit code 128" not in build_text(),
+          build_text()[-400:])
+    clone = os.path.join(BASE, "clone")
+    fixture.rmtree(clone)
+    subprocess.run(["git", "clone", "-q", remote, clone])
+    with open(os.path.join(clone, "app", "src", "main", "java", "com", "example", "demo", "MainActivity.kt"), "ab") as f:
+        f.write(b"// from teammate\r\n")
+    gt.run_git(clone, "commit", "-qam", "teammate change"); gt.run_git(clone, "push", "-q")
+    app.select_tab(ide.norm_path(MAIN_KT))
+    app.git_pull()
+    check("pull brings the teammate change into the open file", wait_job("git", 30)
+          and wait_for(lambda: "// from teammate" in app.tabs[ide.norm_path(MAIN_KT)].text.get("1.0", "end"), 5))
+    app.view_var.set("Android"); app.set_project_view()
+else:
+    print("SKIP git tests (git not installed)")
+
+# close
+cur = app.current_tab(); cur.text.insert("1.0", "x")
+answers["askyesnocancel"] = None
+app.on_close()
+check("cancel close keeps window", app.winfo_exists())
+answers["askyesnocancel"] = False
+app.on_close()
+print()
+failed = [n for n, ok in results if not ok]
+print("%d/%d passed" % (len(results) - len(failed), len(results)))
+print("FAILED:", failed)
+sys.exit(1 if failed else 0)

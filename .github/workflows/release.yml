@@ -1,0 +1,178 @@
+# Builds Studio Lite for Windows, Linux and macOS and publishes a GitHub Release.
+# Run it from GitHub: Actions tab > "Build and Release" > Run workflow > enter a version.
+name: Build and Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version number, e.g. 2.0.0 (the release tag becomes v2.0.0)"
+        required: true
+        default: "2.0.0"
+      prerelease:
+        description: "Mark as pre-release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write          # needed to create the release
+
+env:
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  # 1) The end-to-end tests must pass before anything is built.
+  test:
+    name: Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/setup-java@v4          # keytool, for the keystore test
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Linux packages (Tk + virtual display)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y tk-dev xvfb
+      - run: python -m pip install -r requirements.txt
+      - name: Run tests (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a -s "-screen 0 1366x768x24" python tests/run_tests.py
+      - name: Run tests (Windows)
+        if: runner.os == 'Windows'
+        run: python tests/run_tests.py
+
+  # 2) Build the app on each platform.
+  build:
+    name: Build ${{ matrix.name }}
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+          - name: linux-x64
+            # Older Ubuntu = the Linux build runs on more distros. GitHub retires this image on
+            # 17 April 2027 (brownouts from 23 March 2027): switch to ubuntu-24.04 before then.
+            os: ubuntu-22.04
+          - name: macos-arm64          # Apple Silicon (M1 and newer)
+            os: macos-15
+          - name: macos-x64            # Intel Macs (last Intel runner, supported until Aug 2027)
+            os: macos-15-intel
+    runs-on: ${{ matrix.os }}
+    env:
+      ASSET: StudioLite-${{ inputs.version }}-${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y tk-dev xvfb
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt pyinstaller
+      - name: Stamp version
+        shell: python
+        run: |
+          import re
+          p = "studio_lite/__init__.py"
+          s = open(p, encoding="utf-8").read()
+          s = re.sub(r'__version__ = ".*?"', '__version__ = "${{ inputs.version }}"', s)
+          open(p, "w", encoding="utf-8").write(s)
+      - name: Build with PyInstaller
+        run: python build_exe.py
+
+      # Start the built app once (it closes itself after 2.5 s) to be sure it really runs.
+      - name: Smoke test (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          STUDIO_LITE_SMOKE_TEST="$RUNNER_TEMP/smoke.txt" HOME="$RUNNER_TEMP" \
+            timeout 120 xvfb-run -a dist/StudioLite/StudioLite
+          cat "$RUNNER_TEMP/smoke.txt"
+      - name: Smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:STUDIO_LITE_SMOKE_TEST = "$env:RUNNER_TEMP\smoke.txt"
+          $p = Start-Process -FilePath "dist\StudioLite\StudioLite.exe" -PassThru
+          $p | Wait-Process -Timeout 120
+          Get-Content "$env:RUNNER_TEMP\smoke.txt"
+      - name: Smoke test (macOS)
+        if: runner.os == 'macOS'
+        continue-on-error: true      # the macOS runner's GUI session isn't guaranteed
+        run: |
+          STUDIO_LITE_SMOKE_TEST="$RUNNER_TEMP/smoke.txt" \
+            timeout 120 dist/StudioLite.app/Contents/MacOS/StudioLite || true
+          cat "$RUNNER_TEMP/smoke.txt"
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path dist\StudioLite -DestinationPath "$env:ASSET.zip"
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: tar -czf "$ASSET.tar.gz" -C dist StudioLite
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: ditto -c -k --keepParent dist/StudioLite.app "$ASSET.zip"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ASSET }}
+          path: |
+            ${{ env.ASSET }}.zip
+            ${{ env.ASSET }}.tar.gz
+          if-no-files-found: error
+
+  # 3) Publish everything as a GitHub Release.
+  release:
+    name: Publish release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Write release notes
+        run: |
+          cat > notes.md <<'NOTES'
+          ## Downloads
+
+          | System | File |
+          |---|---|
+          | Windows 10/11 (64-bit) | `StudioLite-${{ inputs.version }}-windows-x64.zip` |
+          | Linux (64-bit, Ubuntu 22.04 or newer) | `StudioLite-${{ inputs.version }}-linux-x64.tar.gz` |
+          | macOS, Apple Silicon (M1 or newer) | `StudioLite-${{ inputs.version }}-macos-arm64.zip` |
+          | macOS, Intel | `StudioLite-${{ inputs.version }}-macos-x64.zip` |
+
+          **Windows:** unzip and run `StudioLite\StudioLite.exe`. The app isn't code-signed yet, so
+          SmartScreen may warn: click *More info* > *Run anyway*.
+
+          **Linux:** `tar -xzf StudioLite-*-linux-x64.tar.gz` then run `StudioLite/StudioLite`.
+
+          **macOS:** unzip and move `StudioLite.app` to Applications. It isn't notarized, so the first time
+          right-click it > *Open* > *Open* (or run `xattr -dr com.apple.quarantine /Applications/StudioLite.app`).
+
+          You also need a JDK 17+ (or Android Studio's bundled `jbr`) and Android SDK platform-tools (`adb`).
+          NOTES
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v${{ inputs.version }}" assets/* \
+            --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
+            --title "Studio Lite ${{ inputs.version }}" \
+            --notes-file notes.md \
+            --generate-notes \
+            ${{ inputs.prerelease && '--prerelease' || '' }}
