@@ -16,6 +16,11 @@ import sys
 import tempfile
 import time
 
+# Windows consoles default to cp1252, which can't print names like "\u2630" or "\u2705": always write UTF-8
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from studio_lite import deps, updates, wizard  # noqa: E402
 
