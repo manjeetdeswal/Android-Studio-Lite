@@ -2,6 +2,7 @@
 
     python tests/run_tests.py            (Windows: just run it; Linux: needs a display, e.g. xvfb-run)
 """
+import faulthandler
 import json
 import os
 import re
@@ -53,12 +54,16 @@ ide = types.SimpleNamespace(LiteIDE=app_mod.LiteIDE, PRIMARY_COLOR=config.PRIMAR
 assert config.SETTINGS_FILE.startswith(F["home"]), "settings must be isolated"
 
 results = []
+# Hang watchdog: if no check finishes for 3 minutes, print where every thread is and stop (CI would
+# otherwise sit silent until the job timeout).
+faulthandler.dump_traceback_later(180, exit=True)
 
 
 def check(name, cond, info=""):
     results.append((name, bool(cond)))
     print(("PASS " if cond else "FAIL ") + name + (("  -- " + str(info)) if not cond and info != "" else ""))
     sys.stdout.flush()
+    faulthandler.dump_traceback_later(180, exit=True)
 
 
 answers = {}
