@@ -1137,9 +1137,12 @@ jdks = sdk_mod.find_jdks()
 check("JDKs found (incl. ~/.jdks)", any(os.path.normcase(j[1]) == os.path.normcase(F["jdk17"]) and j[0] == 17
                                         for j in jdks), jdks)
 app.fix_buttons.winfo_children()[0].invoke()
-check("JDK fix sets Gradle JDK, stops daemons, rebuilds", wait_job("build", 30)
-      and os.path.normcase(app.settings["gradle_jdk"]) == os.path.normcase(F["jdk17"])
-      and "JAVA_HOME=%s" % F["jdk17"] in build_text() and "--stop" in build_text(), build_text()[-600:])
+chosen = app.settings.get("gradle_jdk") or ""
+# any JDK 17+ found on this computer is right (CI runners have real ones next to the test's fake JDK)
+check("JDK fix sets Gradle JDK, stops daemons, rebuilds", wait_job("build", 30) and chosen
+      and any(os.path.normcase(j[1]) == os.path.normcase(chosen) and j[0] >= 17 for j in jdks)
+      and "JAVA_HOME=%s" % chosen in build_text() and "--stop" in build_text(),
+      (chosen, [(j[0], j[1]) for j in jdks], build_text()[-600:]))
 app.sdk_manager_dialog()
 pump(0.3)
 swin2, pkg_var, sinstall, jdk_var, jdk_labels, ssave = app._sdk_ui
