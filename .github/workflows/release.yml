@@ -35,7 +35,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: actions/setup-java@v4          # keytool, for the keystore test
+      - uses: actions/setup-java@v5          # keytool, for the keystore test
         with:
           distribution: temurin
           java-version: "17"
@@ -51,6 +51,11 @@ jobs:
         if: runner.os == 'Windows'
         timeout-minutes: 12
         run: python -u tests/run_tests.py
+
+  # 1b) Build the New Project templates with real Gradle + Android SDK (in parallel with the tests).
+  templates:
+    name: Templates
+    uses: ./.github/workflows/templates.yml
 
   # 2) Build the app on each platform.
   build:
@@ -144,8 +149,8 @@ jobs:
   # 3) Publish everything as a GitHub Release.
   release:
     name: Publish release
-    needs: [test, build]
-    # Publish whatever was built, even if tests or some platforms failed. Only a manual cancel stops it.
+    needs: [test, templates, build]
+    # Publish whatever was built, even if tests, templates or some platforms failed. Only a manual cancel stops it.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -159,6 +164,7 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
           TESTS_RESULT: ${{ needs.test.result }}
+          TEMPLATES_RESULT: ${{ needs.templates.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           shopt -s nullglob
@@ -170,6 +176,10 @@ jobs:
           {
             if [ "$TESTS_RESULT" != "success" ]; then
               echo "> **Warning:** the automated tests did not pass for this build ([details]($RUN_URL))."
+              echo
+            fi
+            if [ "$TEMPLATES_RESULT" != "success" ]; then
+              echo "> **Warning:** a New Project template did not build with Gradle in CI ([details]($RUN_URL))."
               echo
             fi
             echo "## Downloads"

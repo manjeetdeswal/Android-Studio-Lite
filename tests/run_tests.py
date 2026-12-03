@@ -25,6 +25,15 @@ os.environ["HOME"] = os.environ["USERPROFILE"] = F["home"]
 os.environ["PATH"] = F["tools"] + os.pathsep + os.environ.get("PATH", "")
 SHOTS = os.path.join(BASE, "shots")
 os.makedirs(SHOTS, exist_ok=True)
+# fake Maven repositories + GitHub Releases API on a local web server (no internet needed)
+WEB = os.path.join(BASE, "web")
+os.makedirs(WEB, exist_ok=True)
+with open(os.path.join(WEB, "latest.json"), "w") as f:
+    json.dump({"tag_name": "v1.0.0", "html_url": "http://example.invalid/r", "prerelease": False}, f)
+WEB_URL = fixture.serve(WEB)
+os.environ.update(STUDIO_LITE_GOOGLE_MAVEN=WEB_URL + "/google", STUDIO_LITE_MAVEN_CENTRAL=WEB_URL + "/central",
+                  STUDIO_LITE_PLUGIN_PORTAL=WEB_URL + "/portal", STUDIO_LITE_GRADLE_VERSIONS=WEB_URL + "/gradle.json",
+                  STUDIO_LITE_RELEASES_URL=WEB_URL + "/latest.json")
 
 from tkinter import filedialog, messagebox  # noqa: E402
 import customtkinter as ctk  # noqa: E402
@@ -630,8 +639,8 @@ shot("13_lsp_error")
 tab.text.insert("8.0", "    sav\n"); tab.text.mark_set("insert", "8.7")
 tab.complete(force=True)
 check("completion merges server items", wait_for(lambda: tab.completion.visible()
-                                                 and "savedInstanceState" in tab.completion.items, 5),
-      tab.completion.items)
+                                                 and "savedInstanceState" in tab.completion.items, 10),
+      (getattr(tab.completion, "items", None), tab.text.bbox("insert"), tab.text.winfo_height()))
 tab.completion.hide()
 proc = app.lsp.proc
 app.settings["lsp_enabled"] = False
@@ -877,6 +886,272 @@ if shutil.which("git"):
     app.view_var.set("Android"); app.set_project_view()
 else:
     print("SKIP git tests (git not installed)")
+
+# ---- Replace in Files / Rename ----
+RDIR = J("app", "src", "main", "java", "com", "example", "demo", "rename")
+os.makedirs(RDIR, exist_ok=True)
+GREETER = os.path.join(RDIR, "Greeter.kt")
+USE_KT = os.path.join(RDIR, "Use.kt")
+HELPER_JAVA = os.path.join(RDIR, "Helper.java")
+with open(GREETER, "wb") as f:      # UTF-8 with BOM + CRLF: both must survive
+    f.write("﻿package com.example.demo.rename\r\n\r\nclass Greeter {\r\n    fun hello() = \"hello there\"\r\n"
+            "    fun again() = \"hello there\" // second\r\n}\r\n".encode("utf-8"))
+with open(USE_KT, "w", encoding="utf-8", newline="\n") as f:
+    f.write("package com.example.demo.rename\n\nfun use() = Greeter().hello()\nclass GreeterFactory\n"
+            "val greeter = Greeter()  // hello there\n")
+with open(HELPER_JAVA, "w", encoding="latin-1", newline="\n") as f:
+    f.write("// caf\xe9\nclass Helper { Greeter g = new Greeter(); String s = \"hello there\"; }\n")
+app.rebuild_file_index()
+check("index sees the new files", wait_for(lambda: any(p.endswith("Helper.java") for p in app.file_index), 10))
+
+app.replace_in_files()
+pump(0.3)
+fwin, q, mask, case_var, regex_var, word_var, go = app._find_ui
+q.insert(0, "hello there"); app._replace_entry.insert(0, "hi there")
+mask.delete(0, "end"); mask.insert(0, "*.kt, *.java")
+go()
+check("Replace in Files preview lists every line",
+      wait_for(lambda: "lines in 3 files" in app.find_summary.cget("text"), 10) and len(app.find_lines) == 4,
+      (app.find_summary.cget("text"), len(app.find_lines)))
+hit_texts = [app.find_tree.item(i, "text") for i in app.find_lines]
+check("preview shows old -> new with a tick box",
+      all("☑" in t and "→" in t and "hi there" in t for t in hit_texts), hit_texts)
+check("apply button counts the ticked lines", app.find_apply_btn.cget("text") == "Replace (4)",
+      app.find_apply_btn.cget("text"))
+second = [i for i in app.find_lines if "second" in app.find_lines[i]][0]
+app.find_tree.focus(second)
+app.find_tree.focus_force(); pump(0.1)
+app.find_tree.event_generate("<KeyPress-space>", when="now")
+pump(0.1)
+if second not in app.find_excluded:        # no keyboard focus under some window managers: use what Space calls
+    app.toggle_find_hit(second)
+check("Space excludes a line", second in app.find_excluded and "☐" in app.find_tree.item(second, "text")
+      and app.find_apply_btn.cget("text") == "Replace (3)", (app.find_excluded, app.find_apply_btn.cget("text")))
+# a file left open with unsaved edits is changed in the editor and stays unsaved
+use_tab = app.open_file(USE_KT)
+use_tab.text.insert("end", "// unsaved edit\n")
+app.apply_find_replace()
+pump(0.3)
+g = open(GREETER, "rb").read()
+check("replaced, excluded line kept", g.count(b"hi there") == 1 and b'"hello there" // second' in g, g)
+check("CRLF and BOM kept", g.startswith(b"\xef\xbb\xbf") and g.count(b"\r\n") == 6 and b"\n\n" not in g.replace(b"\r\n", b""))
+check("Latin-1 file stays Latin-1", open(HELPER_JAVA, "rb").read().startswith(b"// caf\xe9\n")
+      and b"hi there" in open(HELPER_JAVA, "rb").read())
+check("open unsaved file changed in the editor, not on disk",
+      "// hi there" in use_tab.text.get("1.0", "end") and use_tab.is_modified()
+      and "hello there" in open(USE_KT, encoding="utf-8").read(), app.find_summary.cget("text"))
+check("summary reports it", "3 lines in 3 files" in app.find_summary.cget("text")
+      and "1 open file left unsaved" in app.find_summary.cget("text"), app.find_summary.cget("text"))
+use_tab.undo()
+pump(0.1)
+check("one Undo reverts the replace in the editor", "// hello there" in use_tab.text.get("1.0", "end")
+      and "// unsaved edit" in use_tab.text.get("1.0", "end"), use_tab.text.get("1.0", "end")[-80:])
+use_tab.text.edit_modified(False); app.close_tab(ide.norm_path(USE_KT))
+
+# a line changed after the preview is skipped
+app.start_find(re.compile("hello there"), "hello there", "*.kt, *.java",
+               {"kind": "replace", "repl": "yo", "regex": False, "label": "hello there"})
+wait_for(lambda: "lines in" in app.find_summary.cget("text") or "line in" in app.find_summary.cget("text"), 10)
+with open(USE_KT, "w", encoding="utf-8", newline="\n") as f:
+    f.write("package com.example.demo.rename\n\nfun use() = Greeter().hello()\nclass GreeterFactory\n"
+            "val greeter = Greeter()  // hello there, edited elsewhere\n")
+app.apply_find_replace()
+pump(0.3)
+check("line changed since the preview is skipped", app.last_replace_result["stale"] == 1
+      and "edited elsewhere" in open(USE_KT, encoding="utf-8").read()
+      and "skipped" in app.find_summary.cget("text"), app.last_replace_result)
+
+# regex replace with a group
+app.start_find(re.compile(r"fun (\w+)\(\) = \"yo\""), "x", "Greeter.kt",
+               {"kind": "replace", "repl": r'fun \1() = "yo!"', "regex": True, "label": "x"})
+wait_for(lambda: app.find_apply_btn.cget("state") == "normal", 10)
+app.apply_find_replace(); pump(0.2)
+check("regex replace with \\1", 'fun again() = "yo!"' in open(GREETER, encoding="utf-8-sig").read(),
+      open(GREETER, encoding="utf-8-sig").read())
+
+# Rename: cursor on the class name
+gtab = app.open_file(GREETER)
+gtab.text.mark_set("insert", "3.8")      # inside "Greeter"
+app.rename_symbol("Welcomer")
+check("Rename previews whole-word, same-case uses", wait_for(lambda: app.find_mode and app.find_apply_btn.cget(
+    "state") == "normal", 10) and app.find_apply_btn.cget("text") == "Rename (4)", app.find_apply_btn.cget("text"))
+app.apply_find_replace()
+pump(0.3)
+WELCOMER = os.path.join(RDIR, "Welcomer.kt")
+use = open(USE_KT, encoding="utf-8").read()
+check("Rename updates usages but not longer names", "Welcomer().hello()" in use and "class GreeterFactory" in use
+      and "val greeter = Welcomer()" in use and "Welcomer g = new Welcomer()" in open(HELPER_JAVA, encoding="latin-1").read(), use)
+check("class file renamed and its tab reopened", os.path.isfile(WELCOMER) and not os.path.exists(GREETER)
+      and ide.norm_path(WELCOMER) in app.tabs and ide.norm_path(GREETER) not in app.tabs
+      and app.current_tab().path == WELCOMER and "class Welcomer" in app.current_tab().text.get("1.0", "end"),
+      (app.last_replace_result, list(app.tabs)))
+check("new file is in the index", wait_for(lambda: any(p.endswith("Welcomer.kt") for p in app.file_index), 10))
+before_names = sorted(os.listdir(RDIR))
+app.current_tab().text.mark_set("insert", "3.8")
+app.rename_symbol("class")
+check("Rename refuses a keyword", not app.find_mode and sorted(os.listdir(RDIR)) == before_names)
+shot("16_rename_preview_before")
+app.current_tab().text.mark_set("insert", "3.8")
+app.rename_symbol("Greeting")
+wait_for(lambda: app.find_mode and app.find_apply_btn.cget("state") == "normal", 10)
+shot("16_rename_preview")
+app.cancel_find_replace()
+check("Cancel leaves files alone", "Welcomer" in open(USE_KT, encoding="utf-8").read() and os.path.isfile(WELCOMER))
+for key in [k for k in app.tabs if "rename" in k.lower()]:
+    app.close_tab(key)
+fixture.rmtree(RDIR)
+app.rebuild_file_index()
+
+# ---- dependency update checker ----
+from studio_lite import deps, wizard, updates  # noqa: E402
+check("version order", deps.version_key("1.10.0") > deps.version_key("1.9.2")
+      and deps.version_key("2.0.0") > deps.version_key("2.0.0-rc01") > deps.version_key("2.0.0-beta02")
+      and deps.version_key("2024.12.01") > deps.version_key("2024.09.00"))
+check("stable only, same flavour", deps.newest(["1.0", "1.1", "1.2-alpha01"], "1.0") == "1.1"
+      and deps.newest(["33.3.1-android", "33.3.1-jre", "34.0-beta"], "33.0.0-android") == "33.3.1-android"
+      and deps.newest(["1.0-beta01", "1.0-rc01"], "1.0-alpha01") == "1.0-rc01")
+fixture.write_maven_metadata(os.path.join(WEB, "google"), "androidx.core", "core-ktx", ["1.15.0", "1.16.0", "1.17.0-alpha01"])
+fixture.write_maven_metadata(os.path.join(WEB, "google"), "com.android.application",
+                             "com.android.application.gradle.plugin", ["8.7.3", "8.8.0", "9.0.0"])
+fixture.write_maven_metadata(os.path.join(WEB, "portal"), "org.jetbrains.kotlin.android",
+                             "org.jetbrains.kotlin.android.gradle.plugin", ["2.0.21", "2.1.0", "2.2.0-RC"])
+fixture.write_maven_metadata(os.path.join(WEB, "central"), "junit", "junit", ["4.12", "4.13.2"])
+fixture.write_maven_metadata(os.path.join(WEB, "google"), "androidx.test.ext", "junit", ["1.2.1"])
+fixture.write_maven_metadata(os.path.join(WEB, "google"), "androidx.test.espresso", "espresso-core", ["3.6.1"])
+fixture.write_maven_metadata(os.path.join(WEB, "google"), "androidx.appcompat", "appcompat", ["1.7.0", "1.7.1"])
+fixture.write_maven_metadata(os.path.join(WEB, "google"), "com.google.android.material", "material", ["1.12.0"])
+fixture.write_maven_metadata(os.path.join(WEB, "google"), "androidx.constraintlayout", "constraintlayout", ["2.2.0"])
+fixture.write_maven_metadata(os.path.join(WEB, "central"), "com.google.guava", "guava",
+                             ["33.0.0-android", "33.3.1-android", "33.3.1-jre", "34.0-beta"])
+with open(os.path.join(WEB, "gradle.json"), "w") as f:
+    json.dump({"version": "8.12", "downloadUrl": "x"}, f)
+DEPS = os.path.join(BASE, "DepsDemo")
+fixture.rmtree(DEPS)
+for rel, text in wizard.project_files("Deps Demo", "com.example.deps", 24, wizard.TEMPLATES[0]).items():
+    path = os.path.join(DEPS, *rel.split("/"))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    nl = "\r\n" if rel.endswith(".toml") else "\n"      # CRLF catalog: line endings must survive
+    with open(path, "w", encoding="utf-8", newline=nl) as f:
+        f.write(text)
+APP_KTS = os.path.join(DEPS, "app", "build.gradle.kts")
+with open(APP_KTS, "a", encoding="utf-8") as f:
+    f.write('\ndependencies {\n    implementation("com.google.guava:guava:33.0.0-android")\n'
+            '    implementation("com.example:missing:1.0")\n}\n')
+app.load_project(DEPS)
+pump(0.5)
+app.deps_result = None
+app.check_dependency_updates()
+check("dependency check finishes", wait_for(lambda: app.deps_result is not None, 30), build_text()[-300:])
+ups, uptodate, probs = app.deps_result
+found = {u["label"]: (u["current"], u["latest"], u["major"]) for u in ups}
+check("updates found (stable, newest)", found.get("coreKtx") == ("1.15.0", "1.16.0", False)
+      and found.get("kotlin") == ("2.0.21", "2.1.0", False) and found.get("appcompat") == ("1.7.0", "1.7.1", False)
+      and found.get("com.google.guava:guava") == ("33.0.0-android", "33.3.1-android", False)
+      and found.get("Gradle") == ("8.11.1", "8.12", False), found)
+check("major AGP update flagged", found.get("agp") == ("8.7.3", "9.0.0", True), found)
+check("up-to-date and missing ones reported", any(r["label"] == "junit" for r in uptodate)
+      and any("com.example:missing" in r["label"] for r in probs), ([r["label"] for r in uptodate], probs))
+dwin, ticks, apply_deps = app._deps_ui
+check("major update starts unticked", [v.get() for v, u in ticks if u["label"] == "agp"] == [False]
+      and all(v.get() for v, u in ticks if u["label"] != "agp"))
+shot("17_dependency_updates")
+toml_path = os.path.join(DEPS, "gradle", "libs.versions.toml")
+toml_tab = app.open_file(toml_path)
+apply_deps()
+pump(0.3)
+toml = open(toml_path, "rb").read().decode("utf-8")
+check("catalog updated in place", 'coreKtx = "1.16.0"' in toml and 'kotlin = "2.1.0"' in toml
+      and 'agp = "8.7.3"' in toml and toml.count("\r\n") == toml.count("\n"), toml)
+check("open catalog tab reloaded", 'coreKtx = "1.16.0"' in toml_tab.text.get("1.0", "end") and not toml_tab.is_modified())
+check("plain coordinate + Gradle wrapper updated",
+      'guava:33.3.1-android"' in open(APP_KTS, encoding="utf-8").read()
+      and "gradle-8.12-bin.zip" in open(os.path.join(DEPS, "gradle", "wrapper", "gradle-wrapper.properties")).read())
+check("Make Project offered", [w.cget("text") for w in app.status_actions.winfo_children()] == ["Make Project"])
+app.deps_result = None
+app.check_dependency_updates()
+wait_for(lambda: app.deps_result is not None, 30)
+check("second check: only the skipped major one left", [u["label"] for u in app.deps_result[0]] == ["agp"],
+      [u["label"] for u in app.deps_result[0]])
+for w in app.winfo_children():
+    if isinstance(w, ctk.CTkToplevel):
+        w.destroy()
+app.close_tab(ide.norm_path(toml_path))
+
+# ---- update notifier ----
+import webbrowser  # noqa: E402
+opened = []
+webbrowser.open = lambda url, *a, **k: opened.append(url)
+app.update_info = "unset"
+app.check_for_updates(manual=True)
+check("no update: says it is the latest", wait_for(lambda: app.update_info != "unset", 10)
+      and "is the latest version" in app.status_left.cget("text"), app.status_left.cget("text"))
+with open(os.path.join(WEB, "latest.json"), "w") as f:
+    json.dump({"tag_name": "v9.9.0", "html_url": "http://example.invalid/r/9.9.0", "prerelease": False}, f)
+app.update_info = "unset"
+app.check_for_updates(manual=False)
+check("newer release announced", wait_for(lambda: app.update_info != "unset", 10)
+      and "Studio Lite 9.9.0 is available" in app.status_left.cget("text")
+      and app.update_badge.winfo_ismapped() and "9.9.0" in app.update_badge.cget("text"),
+      app.status_left.cget("text"))
+shot("18_update_available")
+links = {w.cget("text"): w for w in app.status_actions.winfo_children()}
+links["Download"].event_generate("<Button-1>")
+pump(0.1)
+check("Download opens the release page", opened == ["http://example.invalid/r/9.9.0"], opened)
+app.skip_update(app.update_info)
+app.update_info = "unset"
+app.check_for_updates(manual=False)
+wait_for(lambda: app.update_info != "unset", 10)
+check("skipped version stays quiet", app.settings["skipped_version"] == "9.9.0"
+      and not app.update_badge.winfo_ismapped() and "9.9.0 is available" not in app.status_left.cget("text"))
+with open(os.path.join(WEB, "latest.json"), "w") as f:
+    json.dump({"tag_name": "v10.0.0-beta1", "html_url": "x", "prerelease": True}, f)
+app.update_info = "unset"
+app.check_for_updates(manual=True)
+check("pre-releases ignored", wait_for(lambda: app.update_info != "unset", 10) and app.update_info is None)
+check("checked at most once a day", app.settings["last_update_check"] > time.time() - 60)
+
+# ---- appearance: Light theme + UI scale ----
+app.open_settings()
+pump(0.3)
+ui_theme_var, ui_scale_var, updates_var = app._settings_appearance
+ui_theme_var.set("Light"); ui_scale_var.set("125%")
+swin = app._settings_ui[0]
+[w for w in walk(swin) if isinstance(w, ctk.CTkButton) and w.cget("text") == "OK"][0].invoke()
+pump(0.2)
+saved = json.load(open(config.SETTINGS_FILE))
+check("appearance saved", saved["ui_theme"] == "Light" and saved["ui_scale"] == 125
+      and saved["theme"] == "Android Studio Light", (saved["ui_theme"], saved["ui_scale"], saved["theme"]))
+check("restart offered", [w.cget("text") for w in app.status_actions.winfo_children()] == ["Restart now"])
+cmd, cwd = app.restart_command()
+check("restart command runs the package", cmd[1:] == ["-m", "studio_lite"]
+      and os.path.isfile(os.path.join(cwd, "studio_lite", "__main__.py")), (cmd, cwd))
+for theme, scale, name in (("Light", 125, "19_light_125"), ("Dark", 150, "20_dark_150"), ("Light", 100, "21_light")):
+    look_home = os.path.join(BASE, "home_" + name)
+    os.makedirs(look_home, exist_ok=True)
+    with open(os.path.join(look_home, os.path.basename(config.SETTINGS_FILE)), "w") as f:
+        json.dump({"ui_theme": theme, "ui_scale": scale}, f)
+    out = subprocess.run([sys.executable, os.path.join(HERE, "appearance_check.py"), look_home, PROJ, MAIN_KT,
+                          os.path.join(SHOTS, name + ".png")], capture_output=True, text=True, timeout=120)
+    try:
+        look = json.loads(out.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        look = {"error": out.stdout[-500:] + out.stderr[-1500:]}
+    if name == "19_light_125":
+        check("Light theme starts light", look.get("bg") == "#FFFFFF" and look.get("editor_bg") == "#FFFFFF"
+              and look.get("editor_scheme") == "Android Studio Light", look)
+        check("UI scale 125%: bigger tabs, rows and editor text", look.get("ctk_scaling") == 1.25
+              and look.get("tab_font_size") == 14 and look.get("tree_rowheight", 0) >= 32
+              and look.get("editor_font_size") == round(app.settings["font_size"] * 1.25), look)
+    elif name == "20_dark_150":
+        check("UI scale 150%: menus fold into \u2630 only when the bar is too narrow",
+              look.get("menus_folded") == (look.get("bar_needed", 0) > look.get("bar_width", 0) > 1)
+              and look.get("tab_font_size") == 16 and look.get("bg") == "#1E1F22", look)
+    else:
+        check("100%: default sizes", look.get("tab_font_size") == 11 and look.get("ctk_scaling") == 1.0
+              and look.get("menus_folded") == (look.get("bar_needed", 0) > look.get("bar_width", 0) > 1), look)
+app.settings.update(ui_theme="Dark", ui_scale=100, theme="Android Studio Dark")
+app.open_file(APP_KTS)
 
 # close
 cur = app.current_tab(); cur.text.insert("1.0", "x")

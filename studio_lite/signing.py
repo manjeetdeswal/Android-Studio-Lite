@@ -8,7 +8,8 @@ from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
-from .config import BG_COLOR, PRIMARY_COLOR, PRIMARY_HOVER, SURFACE_COLOR, SURFACE_ELEVATED, TEXT_SECONDARY
+from .config import (BG_COLOR, ERROR_TEXT, PRIMARY_COLOR, PRIMARY_HOVER, SURFACE_COLOR, SURFACE_ELEVATED,
+                     TEXT_PRIMARY, TEXT_SECONDARY)
 from .util import FileLoadError, find_keytool, norm_path, read_text_file, run_capture, write_text_file
 
 PROPS_FILE = "keystore.properties"
@@ -322,9 +323,10 @@ class SigningMixin:
             if p:
                 entries["Keystore (.jks)"].delete(0, "end")
                 entries["Keystore (.jks)"].insert(0, p)
-        ctk.CTkButton(frame, text="...", width=32, fg_color=SURFACE_ELEVATED, command=browse).grid(
+        ctk.CTkButton(frame, text="...", width=32, fg_color=SURFACE_ELEVATED, command=browse,
+                      text_color=TEXT_PRIMARY).grid(
             row=1, column=2, padx=(4, 0))
-        error = tk.Label(frame, text="", bg=BG_COLOR, fg="#F75464", font=self.uf(9), wraplength=420, justify="left")
+        error = tk.Label(frame, text="", bg=BG_COLOR, fg=ERROR_TEXT, font=self.uf(9), wraplength=420, justify="left")
         error.grid(row=4, column=0, columnspan=3, sticky="w")
 
         def go():

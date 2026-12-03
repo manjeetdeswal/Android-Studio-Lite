@@ -2,6 +2,7 @@
 
 import os
 import queue
+import sys
 import subprocess
 import threading
 import time
@@ -13,10 +14,10 @@ from tkinter import font as tkfont
 import customtkinter as ctk
 
 from .config import (APP_NAME, CONSOLE_COLORS, IS_WIN, MAX_TABS, MAX_TERMINAL_LINES, MONO_CANDIDATES,
-    NO_DEVICE, SURFACE_COLOR, TEXT_PRIMARY, UI_CANDIDATES, installed_fonts, load_settings, pick_font,
-    save_settings)
-from .util import (STACK_FRAME_RE, FileLoadError, classify_line, fmt_cmd, kill_process_tree, norm_path, parse_build_link, popen_kwargs,
-    read_text_file)
+                     NO_DEVICE, SURFACE_COLOR, TEXT_PRIMARY, UI_CANDIDATES, UI_SCALE, UI_THEME,
+                     installed_fonts, load_settings, pick_font, save_settings)
+from .util import (STACK_FRAME_RE, FileLoadError, classify_line, fmt_cmd, kill_process_tree, norm_path,
+                   parse_build_link, popen_kwargs, read_text_file)
 from .editor import CodeEditorTab
 from .layout import LayoutMixin
 from .project import ProjectMixin
@@ -29,6 +30,8 @@ from .signing import SigningMixin
 from .apk_analyzer import ApkAnalyzerMixin
 from .git_tools import GitMixin
 from .wizard import WizardMixin
+from .deps import DepsMixin
+from .updates import UpdateMixin
 
 
 #
@@ -45,14 +48,16 @@ from .wizard import WizardMixin
 #   +-------------------------------------------------------------------+
 # --------------------------------------------------------------------------
 class LiteIDE(LayoutMixin, ProjectMixin, BuildMixin, DeviceMixin, SearchMixin, RamMixin, LspMixin, SigningMixin,
-              ApkAnalyzerMixin, GitMixin, WizardMixin, ctk.CTk):
+              ApkAnalyzerMixin, GitMixin, WizardMixin, DepsMixin, UpdateMixin, ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title(APP_NAME)
         self.configure(fg_color=SURFACE_COLOR)
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
-        self.geometry("%dx%d" % (min(1400, sw - 60), min(850, sh - 100)))   # fits 1366x768 laptops
-        self.minsize(960, 600)
+        # fits 1366x768 laptops; CustomTkinter multiplies window sizes by the UI scale, so divide here
+        self.geometry("%dx%d" % (min(1400, sw - 60) / UI_SCALE, min(850, sh - 100) / UI_SCALE))
+        # CustomTkinter multiplies the minimum size by the UI scale too; never ask for more than the screen
+        self.minsize(min(960, int((sw - 60) / UI_SCALE)), min(600, int((sh - 100) / UI_SCALE)))
 
         self.settings = load_settings()
         fonts = installed_fonts(self)
@@ -62,14 +67,14 @@ class LiteIDE(LayoutMixin, ProjectMixin, BuildMixin, DeviceMixin, SearchMixin, R
         family = self.settings["font_family"]
         if not family or family.lower() not in fonts:
             family = default_mono
-        size = self.settings["font_size"]
+        size, console_size = self.editor_font_sizes(self.settings["font_size"])
         # Shared font objects: changing them updates every editor instantly.
         self.fonts = {
             "normal": tkfont.Font(self, family=family, size=size),
             "bold": tkfont.Font(self, family=family, size=size, weight="bold"),
             "italic": tkfont.Font(self, family=family, size=size, slant="italic"),
-            "console": tkfont.Font(self, family=family, size=max(9, size - 3)),
-            "stripe": tkfont.Font(self, family=self.ui_family, size=9),
+            "console": tkfont.Font(self, family=family, size=console_size),
+            "stripe": tkfont.Font(self, family=self.ui_family, size=max(7, round(10 * UI_SCALE))),
         }
 
         self.project_path = ""
@@ -121,6 +126,7 @@ class LiteIDE(LayoutMixin, ProjectMixin, BuildMixin, DeviceMixin, SearchMixin, R
             ("<Alt-Key-1>", lambda: self.toggle_tool("project")), ("<Alt-Key-6>", lambda: self.toggle_tool("logcat")),
             ("<Control-Tab>", self.switch_to_previous_tab),
             ("<Control-N>", self.goto_file), ("<Control-F>", self.find_in_files),     # Ctrl+Shift+N / F
+            ("<Control-R>", self.replace_in_files), ("<Shift-F6>", self.rename_symbol),  # Ctrl+Shift+R, Shift+F6
             ("<Control-k>", self.git_commit_dialog), ("<Control-t>", self.git_pull), ("<Control-K>", self.git_push),
         ]
 
@@ -140,6 +146,7 @@ class LiteIDE(LayoutMixin, ProjectMixin, BuildMixin, DeviceMixin, SearchMixin, R
         self.after(80, self._drain_queue)
         self.after(300, self.refresh_devices)
         self.after(250, self._maximize)
+        self.schedule_update_check()
         last = self.settings.get("last_project")
         if last and os.path.isdir(last):
             self.after(200, lambda: self.load_project(last))
@@ -148,7 +155,21 @@ class LiteIDE(LayoutMixin, ProjectMixin, BuildMixin, DeviceMixin, SearchMixin, R
     # small helpers
     # ======================================================================
     def uf(self, size, weight="normal"):
+        """Font for plain Tk widgets, multiplied by the UI scale setting."""
+        return (self.ui_family, max(7, round(size * UI_SCALE)), weight)
+
+    def cf(self, size, weight="normal"):
+        """Font for CustomTkinter widgets: unscaled, because CustomTkinter applies the UI scale itself."""
         return (self.ui_family, size, weight)
+
+    @staticmethod
+    def editor_font_sizes(size):
+        """(editor, console) font sizes for the chosen editor size, multiplied by the UI scale."""
+        return max(7, round(size * UI_SCALE)), max(8, round(max(9, size - 3) * UI_SCALE))
+
+    def px(self, n):
+        """A pixel size for plain Tk widgets, multiplied by the UI scale setting."""
+        return int(round(n * UI_SCALE))
 
     def _maximize(self):
         try:
@@ -172,14 +193,17 @@ class LiteIDE(LayoutMixin, ProjectMixin, BuildMixin, DeviceMixin, SearchMixin, R
         self.consoles["build"].append([(text, tag or classify_line(text))])
         self.notify(text, tag)
 
-    def notify(self, text, tag=None):
-        """Short message in the status bar (like Android Studio's balloons)."""
+    def notify(self, text, tag=None, action=None, actions=None):
+        """Short message in the status bar (like Android Studio's balloons).
+        action / actions: (label, callback) links shown after the message; they stay for 30 seconds."""
         color = {"t_error": CONSOLE_COLORS["t_error"], "t_warn": CONSOLE_COLORS["t_warn"],
                  "t_ok": CONSOLE_COLORS["t_ok"]}.get(tag, TEXT_PRIMARY)
         self.status_left.configure(text=(text.splitlines() or [""])[0][:140], fg=color)
+        actions = list(actions or ()) + ([action] if action else [])
+        self._set_status_actions(actions)
         if self._notify_job is not None:
             self.after_cancel(self._notify_job)
-        self._notify_job = self.after(7000, lambda: self._restore_breadcrumb(from_timer=True))
+        self._notify_job = self.after(30000 if actions else 7000, lambda: self._restore_breadcrumb(from_timer=True))
 
     def require_project(self):
         if not self.project_path:
@@ -547,14 +571,15 @@ class LiteIDE(LayoutMixin, ProjectMixin, BuildMixin, DeviceMixin, SearchMixin, R
     # shutdown
     # ======================================================================
     def on_close(self):
+        """Close the IDE. Returns True when it closed (False if the user cancelled)."""
         dirty = [t for t in self.tabs.values() if t.is_modified()]
         if dirty:
             names = "\n".join("• " + os.path.basename(t.path) for t in dirty[:10])
             ans = messagebox.askyesnocancel("Unsaved changes", "Save changes before closing?\n\n" + names, parent=self)
             if ans is None:
-                return
+                return False
             if ans and not all(t.save() for t in dirty):
-                return
+                return False
         self.save_session()
         self.save_layout()
         self.stop_lsp()
@@ -565,11 +590,35 @@ class LiteIDE(LayoutMixin, ProjectMixin, BuildMixin, DeviceMixin, SearchMixin, R
         self.settings["last_project"] = self.project_path
         save_settings(self.settings)
         self.destroy()
+        return True
+
+    def restart_command(self):
+        """How to start Studio Lite again: the packaged app, or Python running the package."""
+        if getattr(sys, "frozen", False):
+            return [sys.executable], None
+        package_parent = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        python = sys.executable
+        if IS_WIN:      # pythonw.exe: no console window
+            pythonw = os.path.join(os.path.dirname(python), "pythonw.exe")
+            python = pythonw if os.path.isfile(pythonw) else python
+        return [python, "-m", "studio_lite"], package_parent
+
+    def restart(self):
+        cmd, cwd = self.restart_command()
+        if self.on_close():
+            kw = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=cwd)
+            if IS_WIN:
+                kw["creationflags"] = 0x00000008 | 0x00000200     # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+            else:
+                kw["start_new_session"] = True
+            subprocess.Popen(cmd, **kw)
 
 
 def main():
-    ctk.set_appearance_mode("dark")
+    ctk.set_appearance_mode(UI_THEME.lower())
     ctk.set_default_color_theme("blue")
+    ctk.set_widget_scaling(UI_SCALE)          # Settings > UI scale (on top of the screen's own DPI scaling)
+    ctk.set_window_scaling(UI_SCALE)
     app = LiteIDE()
     smoke = os.environ.get("STUDIO_LITE_SMOKE_TEST")     # used to check packaged builds start correctly
     if smoke:

@@ -11,8 +11,8 @@ from tkinter import filedialog
 
 import customtkinter as ctk
 
-from .config import (BG_COLOR, IS_WIN, LOW_RAM_PROPS, NO_WINDOW, PRIMARY_COLOR, PRIMARY_HOVER, SURFACE_COLOR,
-                     SURFACE_ELEVATED, TEXT_SECONDARY)
+from .config import (BG_COLOR, ERROR_TEXT, IS_WIN, LOW_RAM_PROPS, NO_WINDOW, PRIMARY_COLOR, PRIMARY_HOVER,
+                     SURFACE_COLOR, SURFACE_ELEVATED, TEXT_PRIMARY, TEXT_SECONDARY)
 from .util import sdk_dirs, write_text_file
 
 try:
@@ -440,17 +440,19 @@ class WizardMixin:
         frame = tk.Frame(win, bg=BG_COLOR)
         frame.pack(fill="both", expand=True, padx=20, pady=16)
         frame.grid_columnconfigure(1, weight=1)
-        tk.Label(frame, text="New Project", bg=BG_COLOR, fg="#DFE1E5", font=self.uf(13, "bold")).grid(
+        tk.Label(frame, text="New Project", bg=BG_COLOR, fg=TEXT_PRIMARY, font=self.uf(13, "bold")).grid(
             row=0, column=0, columnspan=3, sticky="w", pady=(0, 10))
         template_var = ctk.StringVar(value=TEMPLATES[0])
         name_e, pkg_e, loc_e = (ctk.CTkEntry(frame, height=28, corner_radius=4, fg_color=SURFACE_COLOR,
                                              border_width=1, border_color=SURFACE_ELEVATED) for _ in range(3))
         min_var = ctk.StringVar(value="24")
         rows = [("Template", ctk.CTkOptionMenu(frame, values=list(TEMPLATES), variable=template_var,
-                                               fg_color=SURFACE_COLOR, button_color=SURFACE_COLOR)),
+                                               fg_color=SURFACE_COLOR, button_color=SURFACE_COLOR,
+                                               text_color=TEXT_PRIMARY)),
                 ("Name", name_e), ("Package name", pkg_e), ("Save location", loc_e),
                 ("Minimum SDK", ctk.CTkOptionMenu(frame, values=[str(n) for n in range(21, 31)], variable=min_var,
-                                                  fg_color=SURFACE_COLOR, button_color=SURFACE_COLOR))]
+                                                  fg_color=SURFACE_COLOR, button_color=SURFACE_COLOR,
+                                                  text_color=TEXT_PRIMARY))]
         for i, (label, w) in enumerate(rows, start=1):
             tk.Label(frame, text=label, bg=BG_COLOR, fg=TEXT_SECONDARY, font=self.uf(10)).grid(
                 row=i, column=0, sticky="w", pady=5)
@@ -481,9 +483,10 @@ class WizardMixin:
                 state["loc_auto"] = False
                 loc_e.delete(0, "end")
                 loc_e.insert(0, os.path.join(p, os.path.basename(default_location(name_e.get()))))
-        ctk.CTkButton(frame, text="...", width=32, fg_color=SURFACE_ELEVATED, command=browse).grid(row=4, column=2,
+        ctk.CTkButton(frame, text="...", width=32, fg_color=SURFACE_ELEVATED, command=browse,
+                      text_color=TEXT_PRIMARY).grid(row=4, column=2,
                                                                                                    padx=(4, 0))
-        error = tk.Label(frame, text="", bg=BG_COLOR, fg="#F75464", font=self.uf(9), wraplength=480, justify="left")
+        error = tk.Label(frame, text="", bg=BG_COLOR, fg=ERROR_TEXT, font=self.uf(9), wraplength=480, justify="left")
         error.grid(row=7, column=0, columnspan=3, sticky="w", pady=(8, 0))
 
         def create():

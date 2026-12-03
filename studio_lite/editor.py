@@ -8,8 +8,9 @@ from tkinter import messagebox
 
 import customtkinter as ctk
 
-from .config import (BG_COLOR, DANGER, DANGER_HOVER, MAX_HIGHLIGHT_CHARS, MAX_SEARCH_MARKS, SURFACE_COLOR,
-    SURFACE_ELEVATED, TEXT_SECONDARY, THEMES)
+from .config import (BG_COLOR, BUTTON_HOVER, DANGER, DANGER_HOVER, ERROR_TEXT, IS_MAC, MAX_HIGHLIGHT_CHARS,
+                     MAX_SEARCH_MARKS, SCROLL_THUMB, SCROLL_THUMB_HOVER, SURFACE_COLOR, SURFACE_ELEVATED,
+                     TEXT_PRIMARY, TEXT_SECONDARY, THEMES)
 from .editing import CompletionPopup, EditingMixin
 from .highlight import HIGHLIGHT_TAGS, LANGS, NL_RE, WORD_RE
 from .util import (read_text_file, write_text_file)
@@ -65,16 +66,17 @@ class CodeEditorTab(EditingMixin, tk.Frame):
         bar = ctk.CTkFrame(self, height=44, fg_color=SURFACE_ELEVATED, corner_radius=0)
         self.find_bar = bar
         self.find_entry = ctk.CTkEntry(bar, placeholder_text="Find...", width=240, fg_color=BG_COLOR,
-                                       border_width=1, border_color="#444", corner_radius=4)
+                                       border_width=1, border_color=SURFACE_ELEVATED, corner_radius=4)
         self.find_entry.pack(side="left", padx=(10, 6), pady=7)
         self.find_entry.bind("<Return>", lambda e: self.find())
         self.find_entry.bind("<KP_Enter>", lambda e: self.find())
         self.find_entry.bind("<Shift-Return>", lambda e: self.find(backwards=True))
         self.find_entry.bind("<Escape>", self.hide_search)
-        ctk.CTkButton(bar, text="\u2191", width=32, fg_color=SURFACE_COLOR, hover_color="#444",
-                      command=lambda: self.find(backwards=True), corner_radius=4).pack(side="left", padx=2)
-        ctk.CTkButton(bar, text="\u2193", width=32, fg_color=SURFACE_COLOR, hover_color="#444",
-                      command=self.find, corner_radius=4).pack(side="left", padx=2)
+        ctk.CTkButton(bar, text="\u2191", width=32, fg_color=SURFACE_COLOR, hover_color=BUTTON_HOVER,
+                      command=lambda: self.find(backwards=True), corner_radius=4,
+                      text_color=TEXT_PRIMARY).pack(side="left", padx=2)
+        ctk.CTkButton(bar, text="\u2193", width=32, fg_color=SURFACE_COLOR, hover_color=BUTTON_HOVER,
+                      command=self.find, corner_radius=4, text_color=TEXT_PRIMARY).pack(side="left", padx=2)
         self.find_label = ctk.CTkLabel(bar, text="", text_color=TEXT_SECONDARY, width=110)
         self.find_label.pack(side="left", padx=6)
         ctk.CTkButton(bar, text="Close", width=60, fg_color=DANGER, hover_color=DANGER_HOVER,
@@ -102,6 +104,7 @@ class CodeEditorTab(EditingMixin, tk.Frame):
         t.bind("<Control-A>", self._select_all)
         t.bind("<Control-f>", self.show_search)
         t.bind("<Escape>", self._on_escape)
+        t.bind("<Button-2>" if IS_MAC else "<Button-3>", self._context_menu)
         # IDE-wide shortcuts must win over Tk's built-in Text bindings
         # (e.g. Ctrl+O would otherwise also insert a newline).
         for seq, fn in self.ide.shortcuts:
@@ -111,6 +114,27 @@ class CodeEditorTab(EditingMixin, tk.Frame):
             w.bind("<MouseWheel>", self._gutter_wheel)
             w.bind("<Button-4>", self._gutter_wheel)
             w.bind("<Button-5>", self._gutter_wheel)
+
+    def _context_menu(self, event):
+        t = self.text
+        try:
+            t.index("sel.first")
+        except tk.TclError:                       # no selection: put the cursor where the click was
+            t.mark_set("insert", "@%d,%d" % (event.x, event.y))
+            self._update_cursor()
+        menu = self.ide._new_menu()
+        menu.add_command(label="Cut", accelerator="Ctrl+X", command=lambda: t.event_generate("<<Cut>>"))
+        menu.add_command(label="Copy", accelerator="Ctrl+C", command=lambda: t.event_generate("<<Copy>>"))
+        menu.add_command(label="Paste", accelerator="Ctrl+V", command=lambda: t.event_generate("<<Paste>>"))
+        menu.add_separator()
+        menu.add_command(label="Rename...", accelerator="Shift+F6", command=self.ide.rename_symbol)
+        menu.add_command(label="Find in Files...", accelerator="Ctrl+Shift+F", command=self.ide.find_in_files)
+        menu.add_command(label="Replace in Files...", accelerator="Ctrl+Shift+R", command=self.ide.replace_in_files)
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+        return "break"
 
     def apply_settings(self):
         s = self.ide.settings
@@ -132,7 +156,7 @@ class CodeEditorTab(EditingMixin, tk.Frame):
         t.tag_configure("search_cur", background=th["search_cur"], foreground="#000000")
         t.tag_configure("bracket", background=th.get("bracket", "#3B514D"), foreground=th["fg"])
         t.tag_configure("goto_flash", background=th.get("flash", "#3D4A2E"))
-        t.tag_configure("lsp_error", underline=True, foreground=th.get("error_fg", "#F75464"))
+        t.tag_configure("lsp_error", underline=True, foreground=th.get("error_fg", ERROR_TEXT))
         t.tag_configure("lsp_warning", underline=True)
         t.tag_lower("cur_line")
         t.tag_lower("goto_flash")
@@ -140,7 +164,7 @@ class CodeEditorTab(EditingMixin, tk.Frame):
         t.tag_raise("search_cur")
         t.tag_raise("sel")        # selection must stay visible on the current line
         for sb in (self.vsb, self.hsb):
-            sb.configure(fg_color=th["bg"], button_color="#4E5157", button_hover_color="#5E6167")
+            sb.configure(fg_color=th["bg"], button_color=SCROLL_THUMB, button_hover_color=SCROLL_THUMB_HOVER)
         if s["wrap"] == "none":
             self.hsb.grid(row=1, column=1, sticky="ew")
         else:
@@ -238,8 +262,10 @@ class CodeEditorTab(EditingMixin, tk.Frame):
     # ----- line numbers (only visible lines are drawn; works with word wrap) -----
     def _on_yscroll(self, first, last):
         self.vsb.set(first, last)
-        if self.completion.visible():
+        # Tk also calls this when text is inserted without scrolling; only a real scroll closes the popup
+        if self.completion.visible() and first != getattr(self, "_last_yview", first):
             self.completion.hide()
+        self._last_yview = first
         self.redraw_gutter()
 
     def redraw_gutter_soon(self):
@@ -287,6 +313,11 @@ class CodeEditorTab(EditingMixin, tk.Frame):
     def highlight(self):
         self._hl_job = None
         t = self.text
+        try:
+            if not t.winfo_exists():
+                return
+        except tk.TclError:          # the IDE is closing
+            return
         for tag in HIGHLIGHT_TAGS:
             t.tag_remove(tag, "1.0", "end")
         if self.lang is None:

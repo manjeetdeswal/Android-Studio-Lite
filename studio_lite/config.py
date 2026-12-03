@@ -27,25 +27,76 @@ BINARY_EXTS = {".png", ".webp", ".jpg", ".jpeg", ".gif", ".ico", ".bmp", ".jks",
                ".mp3", ".mp4", ".ogg", ".wav", ".pdf"}
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # no console flash on Windows
 
-# --- UI chrome: Android Studio "New UI" dark palette ---
-BG_COLOR = "#1E1F22"          # editor / consoles
-SURFACE_COLOR = "#2B2D30"     # toolbars, tool windows, stripes
-SURFACE_ELEVATED = "#393B40"  # hover, inputs, buttons
-STRIPE_ACTIVE = "#43454A"
-BORDER = "#1E1F22"
-PRIMARY_COLOR = "#3574F0"     # AS blue (primary buttons, focus)
+# --- Appearance chosen at start-up (changing it needs a restart: modules read these colours on import) ---
+def _startup_value(key, default):
+    try:
+        with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
+            value = json.load(f).get(key, default)
+        return value if type(value) is type(default) else default
+    except (OSError, ValueError, AttributeError):
+        return default
+
+
+UI_THEME = "Light" if _startup_value("ui_theme", "Dark") == "Light" else "Dark"
+UI_SCALE_CHOICES = (90, 100, 110, 125, 150, 175, 200)
+UI_SCALE = min(max(_startup_value("ui_scale", 100), 80), 250) / 100.0
+
+_PALETTES = {
+    # Android Studio "New UI" Dark
+    "Dark": dict(BG_COLOR="#1E1F22", SURFACE_COLOR="#2B2D30", SURFACE_ELEVATED="#393B40",
+                 STRIPE_ACTIVE="#43454A", BORDER="#1E1F22", TREE_SELECTED="#2E436E", TREE_SELECTED_FG="#FFFFFF",
+                 TEXT_PRIMARY="#DFE1E5", TEXT_SECONDARY="#868A91", TEXT_MUTED="#C9CCD1", BUTTON_HOVER="#4E5157",
+                 SCROLL_THUMB="#4E5157", SCROLL_THUMB_HOVER="#5E6167", TOOLTIP_BG="#3C3F41", SELECTION="#214283",
+                 ERROR_TEXT="#F75464", LINK="#5394EC", CRASH_BG="#5C2B2B", CRASH_FG="#FF8A80",
+                 RUN_GREEN="#5FB865", DANGER="#DB5C5C", DANGER_HOVER="#E57373"),
+    # Android Studio "New UI" Light
+    "Light": dict(BG_COLOR="#FFFFFF", SURFACE_COLOR="#F7F8FA", SURFACE_ELEVATED="#EBECF0",
+                  STRIPE_ACTIVE="#DFE1E5", BORDER="#DFE1E5", TREE_SELECTED="#D5E1FF", TREE_SELECTED_FG="#000000",
+                  TEXT_PRIMARY="#1E1F22", TEXT_SECONDARY="#6C707E", TEXT_MUTED="#3B3E45", BUTTON_HOVER="#DFE1E5",
+                  SCROLL_THUMB="#C9CCD6", SCROLL_THUMB_HOVER="#A8ADBD", TOOLTIP_BG="#FFFFFF", SELECTION="#A6D2FF",
+                  ERROR_TEXT="#D32F2F", LINK="#3574F0", CRASH_BG="#FDE6E8", CRASH_FG="#C7222D",
+                  RUN_GREEN="#208A3C", DANGER="#E55765", DANGER_HOVER="#EF7A87"),
+}
+_P = _PALETTES[UI_THEME]
+BG_COLOR = _P["BG_COLOR"]                    # editor / consoles
+SURFACE_COLOR = _P["SURFACE_COLOR"]          # toolbars, tool windows, stripes
+SURFACE_ELEVATED = _P["SURFACE_ELEVATED"]    # hover, inputs, buttons
+STRIPE_ACTIVE = _P["STRIPE_ACTIVE"]
+BORDER = _P["BORDER"]
+TREE_SELECTED = _P["TREE_SELECTED"]
+TREE_SELECTED_FG = _P["TREE_SELECTED_FG"]
+TEXT_PRIMARY = _P["TEXT_PRIMARY"]
+TEXT_SECONDARY = _P["TEXT_SECONDARY"]
+TEXT_MUTED = _P["TEXT_MUTED"]                # file names in trees
+BUTTON_HOVER = _P["BUTTON_HOVER"]
+SCROLL_THUMB = _P["SCROLL_THUMB"]
+SCROLL_THUMB_HOVER = _P["SCROLL_THUMB_HOVER"]
+TOOLTIP_BG = _P["TOOLTIP_BG"]
+SELECTION = _P["SELECTION"]
+ERROR_TEXT = _P["ERROR_TEXT"]
+LINK = _P["LINK"]
+CRASH_BG = _P["CRASH_BG"]
+CRASH_FG = _P["CRASH_FG"]
+RUN_GREEN = _P["RUN_GREEN"]
+DANGER = _P["DANGER"]
+DANGER_HOVER = _P["DANGER_HOVER"]
+ON_ACCENT = "#FFFFFF"                        # text on blue buttons / selected menu items
+PRIMARY_COLOR = "#3574F0"                    # AS blue (primary buttons, focus)
 PRIMARY_HOVER = "#4682FA"
 ACCENT_BLUE = PRIMARY_COLOR
 ACCENT_BLUE_HOVER = PRIMARY_HOVER
-RUN_GREEN = "#5FB865"
-DANGER = "#DB5C5C"
-DANGER_HOVER = "#E57373"
-TREE_SELECTED = "#2E436E"
-TEXT_PRIMARY = "#DFE1E5"
-TEXT_SECONDARY = "#868A91"
 
 # --- Editor themes ---
 THEMES = {
+    "Android Studio Light": {
+        "bg": "#FFFFFF", "fg": "#080808", "cursor": "#000000", "sel": "#A6D2FF",
+        "cur_line": "#F5F8FE", "gutter_bg": "#FFFFFF", "gutter_fg": "#AEB3C2",
+        "gutter_cur": "#767A8A", "keyword": "#0033B3", "string": "#067D17",
+        "comment": "#8C8C8C", "annotation": "#9E880D", "number": "#1750EB",
+        "xml_tag": "#0033B3", "attr": "#174AD4", "search": "#F6E6A5", "search_cur": "#FFC66D",
+        "bracket": "#93D9D9", "flash": "#E3F2D9", "error_fg": "#D32F2F",
+        "kw_bold": False, "comment_italic": True,
+    },
     "Android Studio Dark": {
         "bg": "#1E1F22", "fg": "#BCBEC4", "cursor": "#CED0D6", "sel": "#214283",
         "cur_line": "#26282E", "gutter_bg": "#1E1F22", "gutter_fg": "#4B5059",
@@ -74,10 +125,18 @@ THEMES = {
 
 # Build / Logcat console colours (Logcat colours follow Android Studio)
 CONSOLE_COLORS = {
-    "t_error": "#F75464", "t_warn": "#E5C07B", "t_ok": "#6AAB73", "t_cmd": "#5394EC",
-    "lv_V": "#868A91", "lv_D": "#5394EC", "lv_I": "#6AAB73", "lv_W": "#E5C07B",
-    "lv_E": "#F75464", "lv_F": "#FF6B81",
-}
+    "Dark": {"t_error": "#F75464", "t_warn": "#E5C07B", "t_ok": "#6AAB73", "t_cmd": "#5394EC",
+             "lv_V": "#868A91", "lv_D": "#5394EC", "lv_I": "#6AAB73", "lv_W": "#E5C07B",
+             "lv_E": "#F75464", "lv_F": "#FF6B81"},
+    "Light": {"t_error": "#D32F2F", "t_warn": "#9A6700", "t_ok": "#208A3C", "t_cmd": "#3574F0",
+              "lv_V": "#6C707E", "lv_D": "#3574F0", "lv_I": "#208A3C", "lv_W": "#9A6700",
+              "lv_E": "#D32F2F", "lv_F": "#B00020"},
+}[UI_THEME]
+# Git file status colours (Android Studio's)
+GIT_COLORS = {
+    "Dark": {"git_m": "#6897BB", "git_a": "#629755", "git_u": "#D1675A", "git_d": "#6C6C6C", "git_c": "#E06C75"},
+    "Light": {"git_m": "#0A58CA", "git_a": "#1E7F34", "git_u": "#B53B3B", "git_d": "#808080", "git_c": "#D32F2F"},
+}[UI_THEME]
 LOGCAT_LEVELS = ["Verbose", "Debug", "Info", "Warn", "Error"]   # matches "VDIWE"
 
 # Project tree icon colours
@@ -103,7 +162,12 @@ DEFAULT_SETTINGS = {
     "font_size": 14,
     "wrap": "none",
     "tab_size": 4,
-    "theme": "Android Studio Dark",
+    "theme": "Android Studio %s" % UI_THEME,
+    "ui_theme": "Dark",                    # Dark / Light (restart to apply)
+    "ui_scale": 100,                       # percent (restart to apply)
+    "check_updates": True,
+    "skipped_version": "",
+    "last_update_check": 0.0,
     "gradle_offline": False,
     "logcat_app_only": True,
     "last_project": "",
@@ -161,6 +225,10 @@ def load_settings():
     settings["tab_size"] = min(max(settings["tab_size"], 1), 8)
     if settings["wrap"] not in ("none", "word", "char"):
         settings["wrap"] = "none"
+    if settings["ui_theme"] not in ("Dark", "Light"):
+        settings["ui_theme"] = "Dark"
+    if settings["ui_scale"] not in UI_SCALE_CHOICES:
+        settings["ui_scale"] = min(UI_SCALE_CHOICES, key=lambda c: abs(c - settings["ui_scale"]))
     if settings["theme"] not in THEMES:
         settings["theme"] = DEFAULT_SETTINGS["theme"]
     if settings["project_view"] not in ("Android", "Project"):

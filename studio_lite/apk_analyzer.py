@@ -8,7 +8,7 @@ from tkinter import filedialog, ttk
 
 import customtkinter as ctk
 
-from .config import BG_COLOR, TEXT_PRIMARY, TEXT_SECONDARY
+from .config import BG_COLOR, SCROLL_THUMB, TEXT_PRIMARY, TEXT_SECONDARY
 
 TOP_FILES = 25
 CATEGORY_ORDER = ["Code (dex)", "Native libraries", "Resources (res)", "Resource table", "Assets",
@@ -154,7 +154,7 @@ class ApkAnalyzerMixin:
         tree.column("share", width=210, anchor="w", stretch=False)
         tree.column("raw", width=95, anchor="e", stretch=False)
         tree.pack(side="left", fill="both", expand=True)
-        sb = ctk.CTkScrollbar(frame, command=tree.yview, fg_color=BG_COLOR, button_color="#4E5157")
+        sb = ctk.CTkScrollbar(frame, command=tree.yview, fg_color=BG_COLOR, button_color=SCROLL_THUMB)
         sb.pack(side="right", fill="y")
         tree.configure(yscrollcommand=sb.set)
         total = max(result["compressed"], 1)

@@ -11,7 +11,8 @@ from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
-from .config import (APP_NAME, IS_WIN, DANGER, DANGER_HOVER, LOGCAT_LEVELS, NO_DEVICE, SURFACE_ELEVATED, save_settings)
+from .config import (APP_NAME, BUTTON_HOVER, DANGER, DANGER_HOVER, IS_WIN, LOGCAT_LEVELS, NO_DEVICE, ON_ACCENT,
+                     SURFACE_ELEVATED, TEXT_PRIMARY, save_settings)
 from .highlight import LOGCAT_RE
 from .util import (ensure_adb_server, find_adb, kill_process_tree, popen_kwargs, run_capture)
 from .widgets import logcat_tag
@@ -194,7 +195,7 @@ class DeviceMixin:
         if self.active_tool["bottom"] != "logcat":
             self.show_tool("logcat")
         app_only = bool(self.logcat_apponly.get())
-        self.btn_logcat.configure(text="■ Stop", fg_color=DANGER, hover_color=DANGER_HOVER)
+        self.btn_logcat.configure(text="■ Stop", fg_color=DANGER, hover_color=DANGER_HOVER, text_color=ON_ACCENT)
 
         def info(text, tag=None):
             self.out_q.put(("logcat", gen, "--- %s" % text))
@@ -242,13 +243,15 @@ class DeviceMixin:
         self.logcat_on = False
         self._logcat_gen += 1            # drop lines still in the queue from the old session
         kill_process_tree(self.procs.pop("logcat", None))
-        self.btn_logcat.configure(text="▶ Start", fg_color=SURFACE_ELEVATED, hover_color="#4E5157")
+        self.btn_logcat.configure(text="▶ Start", fg_color=SURFACE_ELEVATED, hover_color=BUTTON_HOVER,
+                                   text_color=TEXT_PRIMARY)
 
     def _logcat_finished(self, gen):
         if gen == self._logcat_gen:     # ignore an older session finishing after a restart
             self.logcat_on = False
             self.procs.pop("logcat", None)
-            self.btn_logcat.configure(text="▶ Start", fg_color=SURFACE_ELEVATED, hover_color="#4E5157")
+            self.btn_logcat.configure(text="▶ Start", fg_color=SURFACE_ELEVATED, hover_color=BUTTON_HOVER,
+                                   text_color=TEXT_PRIMARY)
 
     # ----- screen mirroring (scrcpy) -----
     def find_scrcpy(self):

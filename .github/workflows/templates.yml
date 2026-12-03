@@ -1,0 +1,80 @@
+# Builds the File > New Project templates for real (Views and Compose) with the Gradle wrapper,
+# the Android SDK and JDK 17 that GitHub's Ubuntu runners come with. Also checks that every template
+# dependency can be found by Tools > Check Dependency Updates, and that the update notifier can read
+# GitHub Releases.
+#
+# Runs when the template code changes, every Monday (Google / Gradle releases can break new projects),
+# by hand (Actions tab > "Build New Project templates" > Run workflow), and from the release workflow.
+name: Build New Project templates
+
+on:
+  workflow_dispatch:
+  workflow_call:
+  push:
+    branches: [main]
+    paths:
+      - studio_lite/wizard.py
+      - studio_lite/deps.py
+      - studio_lite/updates.py
+      - tests/build_templates.py
+      - .github/workflows/templates.yml
+  pull_request:
+    paths:
+      - studio_lite/wizard.py
+      - studio_lite/deps.py
+      - studio_lite/updates.py
+      - tests/build_templates.py
+      - .github/workflows/templates.yml
+  schedule:
+    - cron: "17 3 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  template:
+    name: Template (${{ matrix.template }})
+    strategy:
+      fail-fast: false
+      matrix:
+        template: [views, compose]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle                                  # ~/.gradle caches between runs
+          cache-dependency-path: studio_lite/wizard.py   # new cache when the template versions change
+      - name: Python packages
+        run: |
+          sudo apt-get update && sudo apt-get install -y tk-dev
+          python -m pip install -r requirements.txt
+      - name: Android SDK on the runner
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools" || true
+      - name: Generate and build the template
+        timeout-minutes: 35
+        run: python -u tests/build_templates.py "$RUNNER_TEMP/templates" --only ${{ matrix.template }} --check-online
+      - name: Keep the APK
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: template-${{ matrix.template }}-debug-apk
+          path: ${{ runner.temp }}/templates/${{ matrix.template }}/app/build/outputs/apk/debug/*.apk
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Keep the Gradle reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: template-${{ matrix.template }}-reports
+          path: ${{ runner.temp }}/templates/${{ matrix.template }}/app/build/reports
+          retention-days: 14
+          if-no-files-found: ignore

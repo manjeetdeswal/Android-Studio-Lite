@@ -4,7 +4,7 @@ go to line and word completion. Mixed into CodeEditorTab."""
 import re
 import tkinter as tk
 
-from .config import PRIMARY_COLOR, SURFACE_ELEVATED, TEXT_PRIMARY
+from .config import ON_ACCENT, PRIMARY_COLOR, SURFACE_ELEVATED, TEXT_PRIMARY
 from .highlight import (BRACKET_LANGS, CLOSE_BRACKETS, CODE_RE, COMPLETION_KEYWORDS, GRADLE_RE, LINE_COMMENT,
                         OPEN_BRACKETS, PREFIX_RE, match_bracket)
 
@@ -41,7 +41,7 @@ class CompletionPopup:
             except tk.TclError:
                 pass
             self.lb = tk.Listbox(self.win, bg=SURFACE_ELEVATED, fg=TEXT_PRIMARY, selectbackground=PRIMARY_COLOR,
-                                 selectforeground="#FFFFFF", activestyle="none", borderwidth=1, relief="solid",
+                                 selectforeground=ON_ACCENT, activestyle="none", borderwidth=1, relief="solid",
                                  highlightthickness=0, font=self.ed.ide.fonts["normal"], exportselection=False)
             self.lb.pack(fill="both", expand=True)
             self.lb.bind("<ButtonRelease-1>", lambda e: self.accept())

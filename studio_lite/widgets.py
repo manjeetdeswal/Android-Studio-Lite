@@ -4,8 +4,9 @@ import tkinter as tk
 
 import customtkinter as ctk
 
-from .config import (BG_COLOR, CONSOLE_COLORS, MAX_TERMINAL_LINES, PRIMARY_COLOR, STRIPE_ACTIVE,
-    SURFACE_COLOR, SURFACE_ELEVATED, TEXT_PRIMARY, TEXT_SECONDARY)
+from .config import (BG_COLOR, CONSOLE_COLORS, CRASH_BG, CRASH_FG, DANGER, MAX_TERMINAL_LINES, PRIMARY_COLOR,
+                     SCROLL_THUMB, SCROLL_THUMB_HOVER, SELECTION, STRIPE_ACTIVE, SURFACE_COLOR,
+                     SURFACE_ELEVATED, TEXT_PRIMARY, TEXT_SECONDARY, TOOLTIP_BG, UI_SCALE)
 from .highlight import LOGCAT_RE
 
 
@@ -43,24 +44,25 @@ class Tooltip:
         self.tip = tk.Toplevel(self.widget)
         self.tip.wm_overrideredirect(True)
         self.tip.geometry("+%d+%d" % (x, y))
-        tk.Label(self.tip, text=self.text, bg="#3C3F41", fg=TEXT_PRIMARY, padx=8, pady=3,
-                 font=("TkDefaultFont", 9), bd=1, relief="solid").pack()
+        tk.Label(self.tip, text=self.text, bg=TOOLTIP_BG, fg=TEXT_PRIMARY, padx=8, pady=3,
+                 font=("TkDefaultFont", max(8, round(9 * UI_SCALE))), bd=1, relief="solid").pack()
 
 
 class TabBar(tk.Frame):
     """Editor tabs like Android Studio: file icon, name, close button, blue line under the active tab."""
 
     def __init__(self, master, ide):
-        super().__init__(master, bg=SURFACE_COLOR, height=36)
+        self.h = ide.px(40)
+        super().__init__(master, bg=SURFACE_COLOR, height=self.h)
         self.ide = ide
         self.items = {}
         self.selected = None
-        self.canvas = tk.Canvas(self, bg=SURFACE_COLOR, height=36, highlightthickness=0, bd=0)
+        self.canvas = tk.Canvas(self, bg=SURFACE_COLOR, height=self.h, highlightthickness=0, bd=0)
         self.canvas.pack(fill="x", expand=True)
         self.inner = tk.Frame(self.canvas, bg=SURFACE_COLOR)
         self.canvas.create_window(0, 0, window=self.inner, anchor="nw")
         self.inner.bind("<Configure>", lambda e: self.canvas.configure(
-            scrollregion=(0, 0, self.inner.winfo_reqwidth(), 36)))
+            scrollregion=(0, 0, self.inner.winfo_reqwidth(), self.h)))
         self.canvas.bind("<Configure>", lambda e: self.selected and self.after(
             40, lambda: self._ensure_visible(self.selected)))
         for w in (self.canvas, self.inner):
@@ -87,9 +89,9 @@ class TabBar(tk.Frame):
             icon_label = tk.Label(row, image=icon, bg=bg)
             icon_label.pack(side="left", padx=(10, 0))
             widgets.append(icon_label)
-        label = tk.Label(row, text=title, bg=bg, fg=TEXT_SECONDARY, font=self.ide.uf(10), padx=6, pady=7)
+        label = tk.Label(row, text=title, bg=bg, fg=TEXT_SECONDARY, font=self.ide.uf(11), padx=6, pady=7)
         label.pack(side="left")
-        close = tk.Label(row, text="✕", bg=bg, fg=TEXT_SECONDARY, font=self.ide.uf(9), padx=4)
+        close = tk.Label(row, text="✕", bg=bg, fg=TEXT_SECONDARY, font=self.ide.uf(10), padx=4)
         close.pack(side="left", padx=(0, 6))
         bar = tk.Frame(frame, bg=bg, height=2)
         bar.pack(side="bottom", fill="x")
@@ -101,7 +103,7 @@ class TabBar(tk.Frame):
             w.bind("<Enter>", lambda e, k=key: self._hover(k, True))
             w.bind("<Leave>", lambda e, k=key: self._hover(k, False))
         close.bind("<Button-1>", lambda e, k=key: self.ide.close_tab(k))
-        close.bind("<Enter>", lambda e: close.configure(fg="#FF6B6B"))
+        close.bind("<Enter>", lambda e: close.configure(fg=DANGER))
         close.bind("<Leave>", lambda e: close.configure(fg=TEXT_SECONDARY))
         for w in widgets + [close, bar]:
             self._bind_wheel(w)
@@ -133,7 +135,7 @@ class TabBar(tk.Frame):
             return
         frame = self.items[key]["frame"]
         total = max(self.inner.winfo_reqwidth(), 1)
-        self.canvas.configure(scrollregion=(0, 0, total, 36))   # may not be updated yet for a new tab
+        self.canvas.configure(scrollregion=(0, 0, total, self.h))   # may not be updated yet for a new tab
         view = self.canvas.winfo_width()
         x0, x1 = frame.winfo_x(), frame.winfo_x() + frame.winfo_width()
         left = self.canvas.canvasx(0)
@@ -152,7 +154,7 @@ class ToolStripe(tk.Frame):
     """Narrow bar of tool-window buttons with rotated labels (Android Studio classic UI)."""
 
     def __init__(self, master, ide, side):
-        super().__init__(master, bg=SURFACE_COLOR, width=26)
+        super().__init__(master, bg=SURFACE_COLOR, width=ide.px(26))
         self.ide = ide
         self.angle = 90 if side == "left" else 270
         self.top = tk.Frame(self, bg=SURFACE_COLOR)
@@ -164,10 +166,11 @@ class ToolStripe(tk.Frame):
     def add(self, key, text, group="top", tip=None):
         font = self.ide.fonts["stripe"]
         length = font.measure(text) + 22
-        c = tk.Canvas(self.top if group == "top" else self.bottom, width=24, height=length, bg=SURFACE_COLOR,
+        w = self.ide.px(24)
+        c = tk.Canvas(self.top if group == "top" else self.bottom, width=w, height=length, bg=SURFACE_COLOR,
                       highlightthickness=0, bd=0, cursor="hand2")
-        rect = c.create_rectangle(1, 1, 24, length - 1, fill=SURFACE_COLOR, outline="")
-        txt = c.create_text(12, length // 2, text=text, angle=self.angle, fill=TEXT_SECONDARY, font=font)
+        rect = c.create_rectangle(1, 1, w, length - 1, fill=SURFACE_COLOR, outline="")
+        txt = c.create_text(w // 2, length // 2, text=text, angle=self.angle, fill=TEXT_SECONDARY, font=font)
         c.pack(pady=2)
         c.bind("<Button-1>", lambda e: self.ide.toggle_tool(key))
         c.bind("<Enter>", lambda e: self._hover(key, True))
@@ -204,16 +207,16 @@ class Console(tk.Frame):
         self.grid_rowconfigure(0, weight=1)
         self.grid_columnconfigure(0, weight=1)
         self.text = tk.Text(self, bg=BG_COLOR, fg=TEXT_PRIMARY, font=font, borderwidth=0, highlightthickness=0,
-                            padx=10, pady=6, wrap="char", state="disabled", selectbackground="#214283",
+                            padx=10, pady=6, wrap="char", state="disabled", selectbackground=SELECTION,
                             insertbackground=TEXT_PRIMARY)
         self.text.grid(row=0, column=0, sticky="nsew")
-        sb = ctk.CTkScrollbar(self, command=self.text.yview, fg_color=BG_COLOR, button_color="#4E5157",
-                              button_hover_color="#5E6167")
+        sb = ctk.CTkScrollbar(self, command=self.text.yview, fg_color=BG_COLOR, button_color=SCROLL_THUMB,
+                              button_hover_color=SCROLL_THUMB_HOVER)
         sb.grid(row=0, column=1, sticky="ns")
         self.text.configure(yscrollcommand=sb.set)
         for tag, color in CONSOLE_COLORS.items():
             self.text.tag_configure(tag, foreground=color)
-        self.text.tag_configure("crash", background="#5C2B2B", foreground="#FF8A80")
+        self.text.tag_configure("crash", background=CRASH_BG, foreground=CRASH_FG)
         self.text.tag_configure("link", underline=True)
         self.text.tag_raise("link")
         self.text.tag_bind("link", "<Enter>", lambda e: self.text.configure(cursor="hand2"))

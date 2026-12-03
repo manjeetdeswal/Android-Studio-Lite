@@ -9,8 +9,8 @@ from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
-from .config import (BG_COLOR, GRADLE_FIELDS, PRIMARY_COLOR, PRIMARY_HOVER, SKIP_DIRS, SURFACE_COLOR,
-    SURFACE_ELEVATED, TEXT_PRIMARY, TEXT_SECONDARY, save_settings)
+from .config import (BG_COLOR, BUTTON_HOVER, GRADLE_FIELDS, PRIMARY_COLOR, PRIMARY_HOVER, SKIP_DIRS,
+                     SURFACE_COLOR, SURFACE_ELEVATED, TEXT_PRIMARY, TEXT_SECONDARY, save_settings)
 from .signing import build_type_of
 from .util import (FileLoadError, find_field, mask_comments, norm_path, read_text_file, write_text_file)
 
@@ -502,7 +502,7 @@ class ProjectMixin:
         ctk.CTkButton(buttons, text="Save", width=90, height=30, corner_radius=4, fg_color=PRIMARY_COLOR,
                       hover_color=PRIMARY_HOVER, command=save).pack(side="right", padx=(8, 0))
         ctk.CTkButton(buttons, text="Cancel", width=90, height=30, corner_radius=4, fg_color=SURFACE_ELEVATED,
-                      hover_color="#4E5157", command=win.destroy).pack(side="right")
+                      hover_color=BUTTON_HOVER, command=win.destroy, text_color=TEXT_PRIMARY).pack(side="right")
         win.bind("<Return>", lambda e: save())
         win.after(200, lambda: entries["versionCode"].focus_set())
         self._project_structure_entries = entries      # used by tests

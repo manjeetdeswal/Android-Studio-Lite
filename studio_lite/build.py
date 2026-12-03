@@ -16,8 +16,8 @@ try:  # Pillow is only needed for the icon generator
 except ImportError:
     Image = ImageChops = ImageDraw = None
 
-from .config import (IS_MAC, IS_WIN, LOW_RAM_PROPS, PRIMARY_COLOR, PRIMARY_HOVER, SURFACE_COLOR,
-    SURFACE_ELEVATED, TEXT_SECONDARY)
+from .config import (ERROR_TEXT, IS_MAC, IS_WIN, LOW_RAM_PROPS, PRIMARY_COLOR, PRIMARY_HOVER, SURFACE_COLOR,
+                     SURFACE_ELEVATED, TEXT_PRIMARY, TEXT_SECONDARY)
 from .signing import build_type_of
 from .util import (FileLoadError, ensure_adb_server, is_error_line, find_java_home, find_keytool, kill_process_tree,
     norm_path, run_capture, set_properties)
@@ -259,12 +259,13 @@ class BuildMixin:
                                              defaultextension=".jks", filetypes=[("Keystore", "*.jks")])
             if p:
                 out_var.set(p)
-        ctk.CTkButton(out_row, text="...", width=32, fg_color=SURFACE_ELEVATED, command=browse).pack(side="left", padx=(4, 0))
+        ctk.CTkButton(out_row, text="...", width=32, fg_color=SURFACE_ELEVATED, command=browse,
+                      text_color=TEXT_PRIMARY).pack(side="left", padx=(4, 0))
         wire_var = tk.BooleanVar(value=True)
         ctk.CTkCheckBox(win, text="Also set up release signing (keystore.properties + build.gradle)",
                         variable=wire_var, onvalue=True, offvalue=False, checkbox_width=16, checkbox_height=16,
-                        font=self.uf(10)).pack(anchor="w", padx=20, pady=(6, 0))
-        error = ctk.CTkLabel(win, text="", text_color="#F75464", wraplength=420)
+                        font=self.cf(10)).pack(anchor="w", padx=20, pady=(6, 0))
+        error = ctk.CTkLabel(win, text="", text_color=ERROR_TEXT, wraplength=420)
         error.pack(pady=(6, 0))
 
         def build():
@@ -335,7 +336,7 @@ class BuildMixin:
             win.destroy()
 
         ctk.CTkButton(win, text="Generate .jks", fg_color=PRIMARY_COLOR, hover_color=PRIMARY_HOVER, height=34,
-                      corner_radius=4, font=self.uf(12, "bold"), command=build).pack(pady=14)
+                      corner_radius=4, font=self.cf(12, "bold"), command=build).pack(pady=14)
 
     # ----- icons (File > New > Image Asset) -----
     def generate_icons(self):

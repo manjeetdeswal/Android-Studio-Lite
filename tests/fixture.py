@@ -270,3 +270,30 @@ def create(base):
             "lsp_cmd": '"%s" "%s"' % (PY, scripts["fake_lsp.py"]),
             "adb_log": os.path.join(tools, "adb_calls.log"), "scrcpy_log": os.path.join(tools, "scrcpy_calls.log"),
             "crash_flag": os.path.join(tools, "crash_now")}
+
+
+def serve(folder):
+    """Serve a folder over HTTP on 127.0.0.1 (fake Maven repositories, fake GitHub Releases API).
+    Returns the base URL; the server runs in a daemon thread until the tests exit."""
+    import functools
+    import http.server
+    import threading
+
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+    handler = functools.partial(Quiet, directory=folder)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    for var in ("NO_PROXY", "no_proxy"):        # never send these requests through a proxy
+        os.environ[var] = ",".join(x for x in (os.environ.get(var), "127.0.0.1", "localhost") if x)
+    return "http://127.0.0.1:%d" % server.server_address[1]
+
+
+def write_maven_metadata(repo_dir, group, name, versions):
+    folder = os.path.join(repo_dir, *group.split("."), name)
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "maven-metadata.xml"), "w", encoding="utf-8") as f:
+        f.write("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<metadata><groupId>%s</groupId><artifactId>%s</artifactId>"
+                "<versioning><versions>%s</versions></versioning></metadata>\n"
+                % (group, name, "".join("<version>%s</version>" % v for v in versions)))

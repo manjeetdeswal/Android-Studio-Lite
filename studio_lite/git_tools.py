@@ -9,12 +9,10 @@ from tkinter import ttk
 
 import customtkinter as ctk
 
-from .config import (BG_COLOR, PRIMARY_COLOR, PRIMARY_HOVER, SURFACE_COLOR, SURFACE_ELEVATED, TEXT_PRIMARY,
-                     TEXT_SECONDARY)
+from .config import (BG_COLOR, BUTTON_HOVER, ERROR_TEXT, GIT_COLORS, PRIMARY_COLOR, PRIMARY_HOVER,
+                     SCROLL_THUMB, SURFACE_COLOR, SURFACE_ELEVATED, TEXT_PRIMARY, TEXT_SECONDARY)
 from .util import norm_path, popen_kwargs
 
-# Android Studio's colours for changed files
-GIT_COLORS = {"git_m": "#6897BB", "git_a": "#629755", "git_u": "#D1675A", "git_d": "#6C6C6C", "git_c": "#E06C75"}
 STATUS_TEXT = {"M": "Modified", "A": "Added", "?": "Unversioned", "D": "Deleted", "R": "Renamed", "U": "Conflict"}
 
 
@@ -248,7 +246,7 @@ class GitMixin:
         tree.heading("status", text="Status", anchor="w")
         tree.column("status", width=110, stretch=False)
         tree.pack(side="left", fill="both", expand=True)
-        sb = ctk.CTkScrollbar(frame, command=tree.yview, fg_color=BG_COLOR, button_color="#4E5157")
+        sb = ctk.CTkScrollbar(frame, command=tree.yview, fg_color=BG_COLOR, button_color=SCROLL_THUMB)
         sb.pack(side="right", fill="y")
         tree.configure(yscrollcommand=sb.set)
         for name, color in GIT_COLORS.items():
@@ -273,7 +271,7 @@ class GitMixin:
         msg = tk.Text(win, height=5, bg=SURFACE_COLOR, fg=TEXT_PRIMARY, insertbackground=TEXT_PRIMARY,
                       font=self.fonts["console"], relief="flat", padx=8, pady=6, wrap="word")
         msg.pack(fill="x", padx=16)
-        error = tk.Label(win, text="", bg=BG_COLOR, fg="#F75464", font=self.uf(9))
+        error = tk.Label(win, text="", bg=BG_COLOR, fg=ERROR_TEXT, font=self.uf(9))
         error.pack(anchor="w", padx=16)
 
         def commit(push=False):
@@ -294,7 +292,8 @@ class GitMixin:
         buttons = tk.Frame(win, bg=BG_COLOR)
         buttons.pack(fill="x", padx=16, pady=12)
         ctk.CTkButton(buttons, text="Commit and Push", width=140, height=30, corner_radius=4,
-                      fg_color=SURFACE_ELEVATED, hover_color="#4E5157", command=lambda: commit(True)).pack(side="right")
+                      fg_color=SURFACE_ELEVATED, hover_color=BUTTON_HOVER, command=lambda: commit(True),
+                      text_color=TEXT_PRIMARY).pack(side="right")
         ctk.CTkButton(buttons, text="Commit", width=100, height=30, corner_radius=4, fg_color=PRIMARY_COLOR,
                       hover_color=PRIMARY_HOVER, command=commit).pack(side="right", padx=(0, 8))
         win.after(200, msg.focus_set)
