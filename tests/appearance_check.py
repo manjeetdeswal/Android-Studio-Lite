@@ -16,7 +16,6 @@ from studio_lite import app as app_mod, config  # noqa: E402
 
 ctk.set_appearance_mode(config.UI_THEME.lower())
 ctk.set_widget_scaling(config.UI_SCALE)
-ctk.set_window_scaling(config.UI_SCALE)
 app = app_mod.LiteIDE()
 result = {}
 
@@ -26,7 +25,7 @@ def done():
         app.load_project(project)
         tab = app.open_file(file_to_open)
         app.update()
-        app.notify("Theme / UI scale change applies after a restart.", action=("Restart now", lambda: None))
+        app.notify("Settings saved.", action=("Make Project", lambda: None))
         import time
         end = time.time() + 2
         while time.time() < end:

@@ -37,7 +37,7 @@ class Tooltip:
 
     def _show(self):
         self.job = None
-        if self.tip is not None or not self.widget.winfo_exists():
+        if self.tip is not None or not self.widget.winfo_exists() or not self.text:
             return
         x = self.widget.winfo_rootx() + 4
         y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
@@ -45,7 +45,7 @@ class Tooltip:
         self.tip.wm_overrideredirect(True)
         self.tip.geometry("+%d+%d" % (x, y))
         tk.Label(self.tip, text=self.text, bg=TOOLTIP_BG, fg=TEXT_PRIMARY, padx=8, pady=3,
-                 font=("TkDefaultFont", max(8, round(9 * UI_SCALE))), bd=1, relief="solid").pack()
+                 font=("TkDefaultFont", max(8, round(9 * UI_SCALE))), bd=1, relief="solid").pack()   # UI_SCALE: live
 
 
 class TabBar(tk.Frame):
@@ -144,6 +144,11 @@ class TabBar(tk.Frame):
         elif x1 > left + view:
             self.canvas.xview_moveto(max(x1 - view, 0) / total)
 
+    def rescale(self):
+        self.h = self.ide.px(40)
+        self.configure(height=self.h)
+        self.canvas.configure(height=self.h, scrollregion=(0, 0, self.inner.winfo_reqwidth(), self.h))
+
     def remove(self, key):
         item = self.items.pop(key, None)
         if item:
@@ -177,7 +182,16 @@ class ToolStripe(tk.Frame):
         c.bind("<Leave>", lambda e: self._hover(key, False))
         if tip:
             Tooltip(c, tip)
-        self.buttons[key] = {"canvas": c, "rect": rect, "text": txt, "active": False}
+        self.buttons[key] = {"canvas": c, "rect": rect, "text": txt, "active": False, "label": text}
+
+    def rescale(self):
+        w = self.ide.px(24)
+        self.configure(width=self.ide.px(26))
+        for b in self.buttons.values():
+            length = self.ide.fonts["stripe"].measure(b["label"]) + 22
+            b["canvas"].configure(width=w, height=length)
+            b["canvas"].coords(b["rect"], 1, 1, w, length - 1)
+            b["canvas"].coords(b["text"], w // 2, length // 2)
 
     def _hover(self, key, on):
         b = self.buttons[key]

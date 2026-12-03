@@ -4,7 +4,6 @@ import gc
 import os
 import tkinter as tk
 from tkinter import messagebox, ttk
-from tkinter import font as tkfont
 
 import customtkinter as ctk
 
@@ -13,8 +12,11 @@ from .config import (APP_NAME, BG_COLOR, BORDER, BUTTON_HOVER, CONSOLE_COLORS, D
                      FOLDER_COLORS, GRADLE_TASKS, LINK, LOGCAT_LEVELS, NO_DEVICE, ON_ACCENT, PRIMARY_COLOR,
                      PRIMARY_HOVER, RUN_GREEN, SCROLL_THUMB, SCROLL_THUMB_HOVER, SURFACE_COLOR,
                      SURFACE_ELEVATED, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, THEMES, TREE_SELECTED,
-                     TREE_SELECTED_FG, UI_SCALE, UI_SCALE_CHOICES, save_settings)
+                     TREE_SELECTED_FG, UI_SCALE_CHOICES, save_settings)
 from .widgets import (Console, TabBar, ToolStripe, Tooltip)
+
+
+MENU_NAMES = ("File", "Edit", "View", "Navigate", "Build", "Run", "Git", "Help")
 
 
 class LayoutMixin:
@@ -28,29 +30,14 @@ class LayoutMixin:
             Tooltip(lbl, tip)
         return lbl
 
-    def _make_icon(self, color, shape):
-        size = self.px(16)
-
-        def box(x1, y1, x2, y2):          # coordinates on a 16x16 grid, scaled to the UI scale
-            return tuple(int(round(v * size / 16.0)) for v in (x1, y1, x2, y2))
-        img = tk.PhotoImage(master=self, width=size, height=size)
-        if shape == "folder":
-            img.put(color, to=box(1, 3, 7, 5))
-            img.put(color, to=box(1, 5, 15, 14))
-        elif shape == "module":
-            img.put(color, to=box(2, 2, 14, 14))
-            img.put(SURFACE_COLOR, to=box(5, 5, 11, 11))
-        else:   # file with a folded corner
-            img.put(color, to=box(3, 1, 10, 15))
-            img.put(color, to=box(10, 4, 13, 15))
-        return img
-
     def _make_icons(self):
         for name, color in FOLDER_COLORS.items():
-            self.icons["folder:" + name] = self._make_icon(color, "module" if name == "module" else "folder")
+            self.icons["folder:" + name] = self._make_icon(color, "module" if name == "module" else "folder",
+                                                           "folder:" + name)
         for ext, color in FILE_ICON_COLORS.items():
-            self.icons.setdefault("file:" + color, self._make_icon(color, "file"))
-        self.icons["file:default"] = self._make_icon(TEXT_SECONDARY, "file")
+            if "file:" + color not in self.icons:
+                self.icons["file:" + color] = self._make_icon(color, "file", "file:" + color)
+        self.icons["file:default"] = self._make_icon(TEXT_SECONDARY, "file", "file:default")
 
     def file_icon(self, name):
         color = FILE_ICON_COLORS.get(os.path.splitext(name)[1].lower())
@@ -62,7 +49,7 @@ class LayoutMixin:
     def _setup_styles(self):
         style = ttk.Style(self)
         style.theme_use("clam")
-        row_h = tkfont.Font(self, family=self.ui_family, size=self.uf(11)[1]).metrics("linespace") + self.px(8)
+        row_h = self.uf(11).metrics("linespace") + self.px(8)
         style.configure("Treeview", background=SURFACE_COLOR, foreground=TEXT_PRIMARY, fieldbackground=SURFACE_COLOR,
                         borderwidth=0, rowheight=max(row_h, self.px(22)), font=self.uf(11))
         style.map("Treeview", background=[("selected", TREE_SELECTED)], foreground=[("selected", TREE_SELECTED_FG)])
@@ -103,22 +90,26 @@ class LayoutMixin:
         self._build_gradle_window()
         self._build_device_window()
         self._build_find_window()
+        self._build_terminal_window()
+        self._build_explorer_window()
 
         self.left_stripe.add("project", "Project", "top", "Project (Alt+1)")
         self.left_stripe.add("build", "Build", "bottom", "Build output")
         self.left_stripe.add("logcat", "Logcat", "bottom", "Logcat (Alt+6)")
         self.left_stripe.add("find", "Find", "bottom", "Find in Files results (Ctrl+Shift+F)")
+        self.left_stripe.add("terminal", "Terminal", "bottom", "Terminal (Alt+F12)")
         self.right_stripe.add("gradle", "Gradle", "top", "Gradle tasks")
         self.right_stripe.add("devices", "Device Manager", "top", "Device Manager")
+        self.right_stripe.add("explorer", "Device Explorer", "top", "Files on the phone / emulator")
 
     # ----- top bar: menus + project chip + run toolbar -----
     def _build_top_bar(self):
-        bar = tk.Frame(self, bg=SURFACE_COLOR, height=self.px(42))
+        bar = self.scaled(tk.Frame(self, bg=SURFACE_COLOR), height=42)
         bar.pack(side="top", fill="x")
         bar.pack_propagate(False)
         self.top_bar = bar
         self.menu_buttons = []
-        for name in ("File", "Edit", "View", "Build", "Run", "Git", "Help"):
+        for name in MENU_NAMES:
             btn = ctk.CTkButton(bar, text=name, width=20,      # grows to fit the text at any UI scale
                                 height=28, corner_radius=4, fg_color="transparent", hover_color=SURFACE_ELEVATED,
                                 text_color=TEXT_PRIMARY, font=self.cf(11))
@@ -127,7 +118,7 @@ class LayoutMixin:
             self.menu_buttons.append(btn)
         # On a narrow window (or a big UI scale) the menus fold into one button, like Android Studio's main menu
         self.main_menu = self._new_menu()
-        for name in ("File", "Edit", "View", "Build", "Run", "Git", "Help"):
+        for name in MENU_NAMES:
             self.main_menu.add_cascade(label=name, menu=self.menus[name])
         self.btn_main_menu = ctk.CTkButton(bar, text="☰", width=34, height=28, corner_radius=4,
                                            fg_color="transparent", hover_color=SURFACE_ELEVATED,
@@ -247,8 +238,7 @@ class LayoutMixin:
             menu.grab_release()
 
     def _build_menus(self):
-        m = self.menus = {name: self._new_menu() for name in ("File", "Edit", "View", "Build", "Run", "Git",
-                                                              "Help")}
+        m = self.menus = {name: self._new_menu() for name in MENU_NAMES}
         self.git_menu(m["Git"])
 
         m["File"].add_command(label="New Project...", command=self.new_project_dialog)
@@ -290,13 +280,27 @@ class LayoutMixin:
 
         tw = self._new_menu(m["View"])
         for key, label, acc in (("project", "Project", "Alt+1"), ("logcat", "Logcat", "Alt+6"), ("build", "Build", ""),
-                                ("gradle", "Gradle", ""), ("devices", "Device Manager", "")):
+                                ("gradle", "Gradle", ""), ("devices", "Device Manager", ""),
+                                ("explorer", "Device Explorer", ""), ("terminal", "Terminal", "Alt+F12")):
             tw.add_command(label=label, accelerator=acc, command=lambda k=key: self.show_tool(k))
         m["View"].add_cascade(label="Tool Windows", menu=tw)
         pv = self._new_menu(m["View"])
         for v in ("Android", "Project"):
             pv.add_radiobutton(label=v, variable=self.view_var, value=v, command=lambda: self.set_project_view())
         m["View"].add_cascade(label="Project View", menu=pv)
+
+        nav = m["Navigate"]
+        nav.add_command(label="Back", accelerator="Ctrl+Alt+Left", command=self.navigate_back)
+        nav.add_command(label="Forward", accelerator="Ctrl+Alt+Right", command=self.navigate_forward)
+        nav.add_separator()
+        nav.add_command(label="Declaration", accelerator="Ctrl+B / Ctrl+Click", command=self.goto_definition)
+        nav.add_command(label="Find Usages", accelerator="Alt+F7", command=lambda: self.find_usages())
+        nav.add_command(label="File Structure", accelerator="Ctrl+F12", command=self.file_structure)
+        nav.add_separator()
+        nav.add_command(label="File...", accelerator="Ctrl+Shift+N", command=self.goto_file)
+        nav.add_command(label="Line...", accelerator="Ctrl+G", command=lambda: self.current_tab()
+                        and self.current_tab().goto_line_dialog())
+        nav.add_command(label="Select Opened File in Tree", accelerator="Alt+F1", command=self.reveal_in_tree)
 
         m["Build"].add_command(label="Make Project", accelerator="Ctrl+F9", command=self.make_project)
         m["Build"].add_command(label="Clean Project", command=lambda: self.run_gradle(["clean"]))
@@ -315,7 +319,11 @@ class LayoutMixin:
         m["Run"].add_command(label="Run 'app'", accelerator="Shift+F10", command=self.run_app)
         m["Run"].add_command(label="Stop", accelerator="Ctrl+F2", command=self.stop_action)
         m["Run"].add_separator()
+        m["Run"].add_command(label="Start Emulator...", command=lambda: (self.show_tool("devices"),
+                                                                       self.start_emulator_dialog()))
         m["Run"].add_command(label="Mirror Device Screen (scrcpy)", command=self.mirror_screen)
+        m["Run"].add_command(label="Take Screenshot", command=self.take_screenshot)
+        m["Run"].add_command(label="Record Screen / Stop Recording", command=self.toggle_recording)
         m["Run"].add_command(label="Pair Devices Using Wi-Fi...", command=self.connect_wifi_adb)
         m["Run"].add_command(label="Refresh Devices", command=self.refresh_devices)
 
@@ -329,6 +337,7 @@ class LayoutMixin:
         tools.add_separator()
         tools.add_command(label="Generate App Icons...", command=self.generate_icons)
         tools.add_command(label="Check Dependency Updates...", command=self.check_dependency_updates)
+        tools.add_command(label="SDK Manager / Gradle JDK...", command=self.sdk_manager_dialog)
         tools.add_separator()
         tools.add_command(label="Low-RAM Gradle Settings...", command=self.apply_low_ram_gradle)
         tools.add_command(label="Stop Gradle Daemons (free RAM)", command=self.stop_gradle_daemons)
@@ -368,7 +377,7 @@ class LayoutMixin:
 
     # ----- status bar -----
     def _build_status_bar(self):
-        bar = tk.Frame(self, bg=SURFACE_COLOR, height=self.px(28))
+        bar = self.scaled(tk.Frame(self, bg=SURFACE_COLOR), height=28)
         bar.pack(side="bottom", fill="x")
         bar.pack_propagate(False)
         tk.Frame(self, bg=BORDER, height=1).pack(side="bottom", fill="x")
@@ -391,8 +400,8 @@ class LayoutMixin:
         self.branch_label = tk.Label(bar, text="", bg=SURFACE_COLOR, fg=TEXT_SECONDARY, font=f, padx=8,
                                      cursor="hand2")
         self.branch_label.pack(side="right")
-        self.branch_label.bind("<Button-1>", lambda e: self._popup_menu_above(self.menus["Git"], self.branch_label))
-        Tooltip(self.branch_label, "Git branch - click for Commit / Pull / Push")
+        self.branch_label.bind("<Button-1>", self.branch_popup)
+        Tooltip(self.branch_label, "Git branch - click to switch branch, Commit / Pull / Push")
         self.progress_frame = tk.Frame(bar, bg=SURFACE_COLOR)
         self.progress_label = tk.Label(self.progress_frame, text="Gradle Build Running", bg=SURFACE_COLOR,
                                        fg=TEXT_SECONDARY, font=f)
@@ -451,7 +460,7 @@ class LayoutMixin:
         frame = tk.Frame(parent, bg=SURFACE_COLOR)
         frame.grid_rowconfigure(1, weight=1)
         frame.grid_columnconfigure(0, weight=1)
-        header = tk.Frame(frame, bg=SURFACE_COLOR, height=self.px(36))
+        header = self.scaled(tk.Frame(frame, bg=SURFACE_COLOR), height=36)
         header.grid(row=0, column=0, sticky="ew")
         header.pack_propagate(False)
         title_label = tk.Label(header, text=title, bg=SURFACE_COLOR, fg=TEXT_PRIMARY, font=self.uf(10, "bold"))
@@ -474,6 +483,11 @@ class LayoutMixin:
         self._sync_stripes()
         if key == "logcat" and not self.logcat_on and self.get_serial() and not getattr(self, "_restoring", False):
             self.start_logcat()     # like Android Studio: opening Logcat starts streaming
+        if key == "explorer" and not self.explorer_nodes:
+            self.refresh_explorer()
+        if key == "terminal":
+            self._update_term_label()
+            self.term_entry.focus_set()
 
     def hide_area(self, area):
         self.active_tool[area] = None
@@ -545,6 +559,8 @@ class LayoutMixin:
                           button_hover_color=SURFACE_ELEVATED, text_color=TEXT_PRIMARY, font=self.cf(10, "bold"),
                           command=lambda v: self.set_project_view()).pack(side="left", padx=(6, 0))
         self._icon_btn(header, "\u229f", self.collapse_tree, "Collapse All").pack(side="right")
+        self._icon_btn(header, "\u25ce", lambda: self.reveal_in_tree() or self.notify("Open a file first."),
+                       "Select Opened File (Alt+F1)").pack(side="right")
         self._icon_btn(header, "↻", self.refresh_tree, "Reload from Disk").pack(side="right")
         body.grid_rowconfigure(0, weight=1)
         body.grid_columnconfigure(0, weight=1)
@@ -596,6 +612,11 @@ class LayoutMixin:
         self.logcat_device_label = tk.Label(header, text="", bg=SURFACE_COLOR, fg=TEXT_SECONDARY, font=self.uf(9))
         self.logcat_device_label.pack(side="left", padx=4)
         self._icon_btn(header, "Clear", self.clear_logcat, "Clear Logcat", font_size=9).pack(side="right", padx=2)
+        self._icon_btn(header, "Save...", self.save_logcat, "Save the shown lines to a file", font_size=9).pack(
+            side="right", padx=2)
+        self.logcat_pause_btn = self._icon_btn(header, "\u23f8 Pause", self.toggle_logcat_pause,
+                                               "Pause the view (lines are still collected)", font_size=9)
+        self.logcat_pause_btn.pack(side="right", padx=2)
         self.crash_label = tk.Label(header, text="", bg=SURFACE_COLOR, fg=CONSOLE_COLORS["t_error"],
                                     font=self.uf(9, "bold"), cursor="hand2")
         self.crash_label.pack(side="right", padx=6)
@@ -615,15 +636,29 @@ class LayoutMixin:
                                           placeholder_text="Filter logs (text, tag, package...)")
         self.logcat_filter.pack(side="left", fill="x", expand=True)
         self.logcat_filter.bind("<KeyRelease>", lambda e: self._on_logcat_filter())
+        self.logcat_regex = tk.BooleanVar(value=False)
+        self.logcat_regex_btn = ctk.CTkButton(bar, text=".*", width=30, height=26, corner_radius=4,
+                                              fg_color=SURFACE_ELEVATED, hover_color=BUTTON_HOVER,
+                                              text_color=TEXT_PRIMARY, font=self.cf(10, "bold"),
+                                              command=self.toggle_logcat_regex)
+        self.logcat_regex_btn.pack(side="left", padx=(4, 0))
+        Tooltip(self.logcat_regex_btn, "Regex filter")
         self.logcat_level = ctk.StringVar(value="Verbose")
         ctk.CTkOptionMenu(bar, values=LOGCAT_LEVELS, variable=self.logcat_level, width=96, height=26,
                           corner_radius=4, fg_color=SURFACE_ELEVATED, button_color=SURFACE_ELEVATED,
                           font=self.cf(10), command=lambda v: self._on_logcat_filter(),
                           text_color=TEXT_PRIMARY).pack(side="left", padx=(6, 0))
-        self.logcat_apponly = tk.BooleanVar(value=self.settings["logcat_app_only"])
-        ctk.CTkSwitch(bar, text="Only my app", variable=self.logcat_apponly, onvalue=True, offvalue=False,
-                      font=self.cf(10), switch_width=30, switch_height=14, progress_color=PRIMARY_COLOR,
-                      command=self._on_logcat_apponly).pack(side="left", padx=(10, 0))
+        # which app: my app (follows its process id), all apps, or another installed app
+        saved = self.settings.get("logcat_package") or ("My app" if self.settings["logcat_app_only"] else "All apps")
+        self.logcat_apponly = tk.BooleanVar(value=saved == "My app")
+        self.logcat_package_var = ctk.StringVar(value=saved)
+        self.logcat_app_menu = ctk.CTkOptionMenu(bar, values=["My app", "All apps"], variable=self.logcat_package_var,
+                                                 width=130, height=26, corner_radius=4, fg_color=SURFACE_ELEVATED,
+                                                 button_color=SURFACE_ELEVATED, font=self.cf(10),
+                                                 dynamic_resizing=False, text_color=TEXT_PRIMARY,
+                                                 command=lambda v: self._on_logcat_apponly())
+        self.logcat_app_menu.pack(side="left", padx=(6, 0))
+        Tooltip(self.logcat_app_menu, "Show logs of: my app, all apps, or another installed app")
         self.consoles["logcat"] = Console(body, self.fonts["console"], link_parser=self._parse_logcat_link,
                                           on_link=lambda hit: self.open_location(*hit[2:5]))
         self.consoles["logcat"].grid(row=1, column=0, sticky="nsew")
@@ -690,15 +725,29 @@ class LayoutMixin:
         self.device_tree.tag_configure("bad", foreground=CONSOLE_COLORS["t_warn"])
         self.device_tree.bind("<Double-1>", self._on_device_tree_pick)
         self.device_tree.bind("<Return>", self._on_device_tree_pick)
+        self.device_tree.configure(height=4)
+        self._build_emulator_section(body, 1)
+        body.grid_rowconfigure(1, weight=1)
         bottom = tk.Frame(body, bg=SURFACE_COLOR)
-        bottom.grid(row=1, column=0, sticky="ew", padx=8, pady=8)
+        bottom.grid(row=2, column=0, sticky="ew", padx=8, pady=8)
         ctk.CTkButton(bottom, text="Pair Devices Using Wi-Fi", height=28, corner_radius=4, fg_color=PRIMARY_COLOR,
                       hover_color=PRIMARY_HOVER, font=self.cf(10), command=self.connect_wifi_adb).pack(fill="x", pady=2)
         ctk.CTkButton(bottom, text="Mirror Screen (scrcpy)", height=28, corner_radius=4, fg_color=SURFACE_ELEVATED,
                       hover_color=BUTTON_HOVER, font=self.cf(10), command=self.mirror_screen,
                       text_color=TEXT_PRIMARY).pack(fill="x", pady=2)
-        tk.Label(bottom, text="Double-click a device to run on it.\nTip: a real phone + Mirror Screen needs far "
-                              "less RAM\nthan an emulator (2-4 GB).", bg=SURFACE_COLOR, fg=TEXT_SECONDARY,
+        media = tk.Frame(bottom, bg=SURFACE_COLOR)
+        media.pack(fill="x", pady=2)
+        media.grid_columnconfigure((0, 1), weight=1, uniform="m")
+        ctk.CTkButton(media, text="📷 Screenshot", height=28, corner_radius=4, fg_color=SURFACE_ELEVATED,
+                      hover_color=BUTTON_HOVER, font=self.cf(10), command=self.take_screenshot,
+                      text_color=TEXT_PRIMARY).grid(row=0, column=0, sticky="ew", padx=(0, 2))
+        self.btn_record = ctk.CTkButton(media, text="\u23fa Record", height=28, corner_radius=4,
+                                        fg_color=SURFACE_ELEVATED, hover_color=BUTTON_HOVER, font=self.cf(10),
+                                        command=self.toggle_recording, text_color=TEXT_PRIMARY)
+        self.btn_record.grid(row=0, column=1, sticky="ew", padx=(2, 0))
+        tk.Label(bottom, text="Double-click a device to run on it, an emulator\nto start it. Tip: a real phone + "
+                              "Mirror Screen\nneeds far less RAM than an emulator (2-4 GB).", bg=SURFACE_COLOR,
+                 fg=TEXT_SECONDARY,
                  font=self.uf(9), justify="left").pack(anchor="w", pady=(6, 0))
 
     def _on_device_tree_pick(self, event=None):
@@ -716,11 +765,13 @@ class LayoutMixin:
         win = ctk.CTkToplevel(self)
         win.title(title)
         win.configure(fg_color=BG_COLOR)
-        # CustomTkinter multiplies the size by the UI scale; keep the dialog on screen at large scales
-        height = min(height, int((self.winfo_screenheight() - 80) / UI_SCALE))
-        width = min(width, int((self.winfo_screenwidth() - 40) / UI_SCALE))
-        x = self.winfo_rootx() + max((self.winfo_width() - int(width * UI_SCALE)) // 2, 0)
-        y = self.winfo_rooty() + max((self.winfo_height() - int(height * UI_SCALE)) // 3, 0)
+        # sizes are given at 100%: grow them with the UI scale, but keep the dialog on the screen.
+        # (CustomTkinter then multiplies by the screen's DPI factor.)
+        dpi = self.window_scaling()
+        height = min(int(height * self.ui_scale), int((self.winfo_screenheight() - 80) / dpi))
+        width = min(int(width * self.ui_scale), int((self.winfo_screenwidth() - 40) / dpi))
+        x = self.winfo_rootx() + max((self.winfo_width() - int(width * dpi)) // 2, 0)
+        y = self.winfo_rooty() + max((self.winfo_height() - int(height * dpi)) // 3, 0)
         win.geometry("%dx%d+%d+%d" % (width, height, x, y))
         win.transient(self)
         win.bind("<Escape>", lambda e: win.destroy())
@@ -749,6 +800,9 @@ class LayoutMixin:
         rows = [("Save All", "Ctrl+S"), ("Open Project", "Ctrl+O"), ("Close Tab", "Ctrl+F4 / Ctrl+W"),
                 ("Previous Tab", "Ctrl+Tab"), ("Find in File", "Ctrl+F  (Enter / Shift+Enter)"),
                 ("Find in Files", "Ctrl+Shift+F"), ("Replace in Files", "Ctrl+Shift+R"), ("Rename", "Shift+F6"),
+                ("Go to Declaration / Usages", "Ctrl+B or Ctrl+Click / Alt+F7"), ("File Structure", "Ctrl+F12"),
+                ("Back / Forward", "Ctrl+Alt+Left / Right"), ("Terminal", "Alt+F12"),
+                ("Live templates (type, then Tab)", "logd loge toast comp prev vm tag fori iter todo launch"),
                 ("Go to File", "Ctrl+Shift+N  (Name:42 jumps to a line)"),
                 ("Go to Line", "Ctrl+G"), ("Complete Word", "Ctrl+Space"), ("Comment Line", "Ctrl+/"),
                 ("Duplicate Line", "Ctrl+D"), ("Move Line Up/Down", "Alt+Shift+Up / Down"),
@@ -785,7 +839,7 @@ class LayoutMixin:
             ctk.CTkLabel(frame, text=label, text_color=TEXT_SECONDARY, anchor="w").grid(row=i, column=0, sticky="w", pady=6)
             widget.grid(row=i, column=1, sticky="ew", pady=6)
         tk.Label(frame, text="Makes text, tabs and buttons bigger on HiDPI laptop screens. "
-                             "Theme and scale apply after a restart.", bg=BG_COLOR, fg=TEXT_SECONDARY,
+                             "Applies as soon as you press OK.", bg=BG_COLOR, fg=TEXT_SECONDARY,
                  font=self.uf(9), justify="left", wraplength=self.px(400)).grid(row=3, column=0, columnspan=2, sticky="w")
         ctk.CTkSwitch(frame, text="Check for Studio Lite updates on start", variable=updates_var, onvalue=True,
                       offvalue=False, progress_color=PRIMARY_COLOR).grid(row=4, column=0, columnspan=2, sticky="w", pady=8)
@@ -848,11 +902,12 @@ class LayoutMixin:
                 tab.apply_settings()
             save_settings(s)
             win.destroy()
+            if (s["ui_theme"], s["ui_scale"]) != look_before:     # live: re-colour / re-size the open window
+                self.apply_ui_theme(s["ui_theme"])
+                self.apply_ui_scale(s["ui_scale"] / 100.0)
             self.notify("Settings saved.")
             if (s["lsp_enabled"], s["lsp_command"]) != lsp_before:
                 self.start_lsp() if s["lsp_enabled"] else self.stop_lsp()
-            if (s["ui_theme"], s["ui_scale"]) != look_before:
-                self.notify("Theme / UI scale change applies after a restart.", action=("Restart now", self.restart))
         ctk.CTkButton(buttons, text="OK", width=90, fg_color=PRIMARY_COLOR, hover_color=PRIMARY_HOVER,
                       command=save).pack(side="right", padx=(6, 24), pady=(4, 16))
         ctk.CTkButton(buttons, text="Cancel", width=90, fg_color=SURFACE_ELEVATED, hover_color=BUTTON_HOVER,

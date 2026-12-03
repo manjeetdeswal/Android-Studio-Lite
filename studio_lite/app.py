@@ -2,7 +2,6 @@
 
 import os
 import queue
-import sys
 import subprocess
 import threading
 import time
@@ -19,6 +18,7 @@ from .config import (APP_NAME, CONSOLE_COLORS, IS_WIN, MAX_TABS, MAX_TERMINAL_LI
 from .util import (STACK_FRAME_RE, FileLoadError, classify_line, fmt_cmd, kill_process_tree, norm_path,
                    parse_build_link, popen_kwargs, read_text_file)
 from .editor import CodeEditorTab
+from . import images
 from .layout import LayoutMixin
 from .project import ProjectMixin
 from .build import BuildMixin
@@ -30,6 +30,13 @@ from .signing import SigningMixin
 from .apk_analyzer import ApkAnalyzerMixin
 from .git_tools import GitMixin
 from .wizard import WizardMixin
+from .appearance import AppearanceMixin
+from .emulator import EmulatorMixin
+from .sdk import SdkMixin
+from .buildfix import BuildFixMixin
+from .navigation import NavigationMixin
+from .git_tools import GitChangesMixin
+from .device_tools import DeviceToolsMixin
 from .deps import DepsMixin
 from .updates import UpdateMixin
 
@@ -47,17 +54,19 @@ from .updates import UpdateMixin
 #   | project > app > src > ... > File.kt        Ln:Col  LF  UTF-8  4 sp  |  status bar
 #   +-------------------------------------------------------------------+
 # --------------------------------------------------------------------------
-class LiteIDE(LayoutMixin, ProjectMixin, BuildMixin, DeviceMixin, SearchMixin, RamMixin, LspMixin, SigningMixin,
-              ApkAnalyzerMixin, GitMixin, WizardMixin, DepsMixin, UpdateMixin, ctk.CTk):
+class LiteIDE(AppearanceMixin, LayoutMixin, ProjectMixin, BuildMixin, DeviceMixin, SearchMixin, RamMixin, LspMixin, SigningMixin,
+              ApkAnalyzerMixin, GitMixin, WizardMixin, DepsMixin, UpdateMixin, EmulatorMixin,
+              SdkMixin, BuildFixMixin, NavigationMixin, GitChangesMixin,
+              DeviceToolsMixin, ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title(APP_NAME)
         self.configure(fg_color=SURFACE_COLOR)
+        self._init_appearance()
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
-        # fits 1366x768 laptops; CustomTkinter multiplies window sizes by the UI scale, so divide here
-        self.geometry("%dx%d" % (min(1400, sw - 60) / UI_SCALE, min(850, sh - 100) / UI_SCALE))
-        # CustomTkinter multiplies the minimum size by the UI scale too; never ask for more than the screen
-        self.minsize(min(960, int((sw - 60) / UI_SCALE)), min(600, int((sh - 100) / UI_SCALE)))
+        dpi = self.window_scaling()        # CustomTkinter multiplies window sizes by the screen's DPI factor
+        self.geometry("%dx%d" % (min(1400, sw - 60) / dpi, min(850, sh - 100) / dpi))   # fits 1366x768 laptops
+        self.minsize(min(960, int((sw - 60) / dpi)), min(600, int((sh - 100) / dpi)))
 
         self.settings = load_settings()
         fonts = installed_fonts(self)
@@ -74,7 +83,7 @@ class LiteIDE(LayoutMixin, ProjectMixin, BuildMixin, DeviceMixin, SearchMixin, R
             "bold": tkfont.Font(self, family=family, size=size, weight="bold"),
             "italic": tkfont.Font(self, family=family, size=size, slant="italic"),
             "console": tkfont.Font(self, family=family, size=console_size),
-            "stripe": tkfont.Font(self, family=self.ui_family, size=max(7, round(10 * UI_SCALE))),
+            "stripe": tkfont.Font(self, family=self.ui_family, size=max(7, round(10 * self.ui_scale))),
         }
 
         self.project_path = ""
@@ -96,6 +105,8 @@ class LiteIDE(LayoutMixin, ProjectMixin, BuildMixin, DeviceMixin, SearchMixin, R
         self.logcat_buffer = deque(maxlen=MAX_TERMINAL_LINES)
         self._logcat_min = 0
         self._logcat_text = ""
+        self._logcat_rx = None
+        self.logcat_paused, self.logcat_paused_count = False, 0
         self._adb_warned = False
         self._last_disk_check = 0.0
         self._notify_job = None
@@ -126,6 +137,10 @@ class LiteIDE(LayoutMixin, ProjectMixin, BuildMixin, DeviceMixin, SearchMixin, R
             ("<Alt-Key-1>", lambda: self.toggle_tool("project")), ("<Alt-Key-6>", lambda: self.toggle_tool("logcat")),
             ("<Control-Tab>", self.switch_to_previous_tab),
             ("<Control-N>", self.goto_file), ("<Control-F>", self.find_in_files),     # Ctrl+Shift+N / F
+            ("<Alt-F1>", self.reveal_in_tree), ("<Alt-F12>", lambda: self.toggle_tool("terminal")),
+            ("<Control-b>", self.goto_definition), ("<Alt-F7>", lambda: self.find_usages()),
+            ("<Control-F12>", self.file_structure),
+            ("<Control-Alt-Left>", self.navigate_back), ("<Control-Alt-Right>", self.navigate_forward),
             ("<Control-R>", self.replace_in_files), ("<Shift-F6>", self.rename_symbol),  # Ctrl+Shift+R, Shift+F6
             ("<Control-k>", self.git_commit_dialog), ("<Control-t>", self.git_pull), ("<Control-K>", self.git_push),
         ]
@@ -154,23 +169,6 @@ class LiteIDE(LayoutMixin, ProjectMixin, BuildMixin, DeviceMixin, SearchMixin, R
     # ======================================================================
     # small helpers
     # ======================================================================
-    def uf(self, size, weight="normal"):
-        """Font for plain Tk widgets, multiplied by the UI scale setting."""
-        return (self.ui_family, max(7, round(size * UI_SCALE)), weight)
-
-    def cf(self, size, weight="normal"):
-        """Font for CustomTkinter widgets: unscaled, because CustomTkinter applies the UI scale itself."""
-        return (self.ui_family, size, weight)
-
-    @staticmethod
-    def editor_font_sizes(size):
-        """(editor, console) font sizes for the chosen editor size, multiplied by the UI scale."""
-        return max(7, round(size * UI_SCALE)), max(8, round(max(9, size - 3) * UI_SCALE))
-
-    def px(self, n):
-        """A pixel size for plain Tk widgets, multiplied by the UI scale setting."""
-        return int(round(n * UI_SCALE))
-
     def _maximize(self):
         try:
             if IS_WIN:
@@ -234,7 +232,10 @@ class LiteIDE(LayoutMixin, ProjectMixin, BuildMixin, DeviceMixin, SearchMixin, R
             self.logcat_buffer.extend(logcat_lines)
             self._scan_for_crashes(logcat_lines)
             shown = [(l, self.logcat_line_tag(l)) for l in logcat_lines if self._logcat_pass(l)]
-            if shown:
+            if shown and self.logcat_paused:          # keep collecting, show them on Resume
+                self.logcat_paused_count += len(shown)
+                self.logcat_pause_btn.configure(text="\u25b6 Resume (+%d)" % self.logcat_paused_count)
+            elif shown:
                 self.consoles["logcat"].append(shown)
         for _, fn, args in calls:
             try:
@@ -434,6 +435,14 @@ class LiteIDE(LayoutMixin, ProjectMixin, BuildMixin, DeviceMixin, SearchMixin, R
         if key in self.tabs:
             self.select_tab(key)
             return self.tabs[key]
+        if images.is_image_file(path):                 # PNG / WebP / JPEG...: show the picture
+            self._enforce_tab_limit()
+            tab = images.ImageTab(self.editor_stack, self, path)
+            self.tabs[key] = tab
+            self.tabbar.add(key, os.path.basename(path), self.file_icon(path))
+            self._refresh_tab_titles()
+            self.select_tab(key)
+            return tab
         try:
             text, enc, nl = read_text_file(path)
         except FileLoadError as e:
@@ -450,6 +459,8 @@ class LiteIDE(LayoutMixin, ProjectMixin, BuildMixin, DeviceMixin, SearchMixin, R
             self.lsp.did_open(tab)
         self._refresh_tab_titles()
         self.select_tab(key)
+        if self.git_root:
+            self.update_change_marks(tab)
         return tab
 
     def _enforce_tab_limit(self):
@@ -592,33 +603,11 @@ class LiteIDE(LayoutMixin, ProjectMixin, BuildMixin, DeviceMixin, SearchMixin, R
         self.destroy()
         return True
 
-    def restart_command(self):
-        """How to start Studio Lite again: the packaged app, or Python running the package."""
-        if getattr(sys, "frozen", False):
-            return [sys.executable], None
-        package_parent = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        python = sys.executable
-        if IS_WIN:      # pythonw.exe: no console window
-            pythonw = os.path.join(os.path.dirname(python), "pythonw.exe")
-            python = pythonw if os.path.isfile(pythonw) else python
-        return [python, "-m", "studio_lite"], package_parent
-
-    def restart(self):
-        cmd, cwd = self.restart_command()
-        if self.on_close():
-            kw = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=cwd)
-            if IS_WIN:
-                kw["creationflags"] = 0x00000008 | 0x00000200     # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-            else:
-                kw["start_new_session"] = True
-            subprocess.Popen(cmd, **kw)
-
 
 def main():
     ctk.set_appearance_mode(UI_THEME.lower())
     ctk.set_default_color_theme("blue")
     ctk.set_widget_scaling(UI_SCALE)          # Settings > UI scale (on top of the screen's own DPI scaling)
-    ctk.set_window_scaling(UI_SCALE)
     app = LiteIDE()
     smoke = os.environ.get("STUDIO_LITE_SMOKE_TEST")     # used to check packaged builds start correctly
     if smoke:

@@ -45,8 +45,12 @@ class BuildMixin:
 
     def gradle_env(self):
         env = os.environ.copy()
-        java_home = find_java_home()
-        if java_home:
+        chosen = self.gradle_jdk()                     # Tools > SDK Manager > Gradle JDK
+        java_home = chosen or find_java_home()
+        if chosen:
+            env["JAVA_HOME"] = chosen
+            env["PATH"] = os.path.join(chosen, "bin") + os.pathsep + env.get("PATH", "")
+        elif java_home:
             env["JAVA_HOME"] = java_home
         elif not os.environ.get("JAVA_HOME") and not shutil.which("java"):
             self.log("Java not found. Install JDK 17+ (or Android Studio) or set JAVA_HOME.", "t_warn")
@@ -55,7 +59,7 @@ class BuildMixin:
             env["ANDROID_SERIAL"] = serial     # install/connected tasks only touch the selected device
         return env
 
-    def run_gradle(self, tasks, then=None):
+    def run_gradle(self, tasks, then=None, stop_first=False):
         """Run Gradle tasks in the Build window. then(rc) runs afterwards in the worker thread."""
         if "build" in self.jobs:
             self.notify("A build is already running.", "t_warn")
@@ -63,6 +67,8 @@ class BuildMixin:
         gradlew = self.gradlew_cmd()
         if not gradlew or not self.save_all(quiet=True):
             return False
+        self._last_gradle = (list(tasks), then)          # "Build again" after a fix
+        self.hide_build_fix()
         args = gradlew + list(tasks) + ["--console=plain"]
         if self.settings["gradle_offline"]:
             args.append("--offline")
@@ -74,11 +80,14 @@ class BuildMixin:
         self._build_stopped = False
 
         def job():
+            if stop_first:              # e.g. after changing the JDK or the heap size: old daemons must go
+                self._stream(gradlew + ["--stop"], env=env, key="build")
             rc = self._stream(args, env=env, key="build")
             if rc == 0 and any(t.split(":")[-1].startswith(("assemble", "bundle")) for t in tasks):
                 self._report_outputs(started)
             elif rc != 0 and not self._build_stopped:
                 self.call_ui(self._build_failed_summary)
+                self.call_ui(self.suggest_build_fix)
             if then:
                 then(rc)
         return self._start_job("build", job)

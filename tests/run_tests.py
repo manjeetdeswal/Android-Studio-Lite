@@ -23,6 +23,9 @@ IS_WIN = os.name == "nt"
 # isolate settings + put the fake tools first on PATH *before* importing the IDE
 os.environ["HOME"] = os.environ["USERPROFILE"] = F["home"]
 os.environ["PATH"] = F["tools"] + os.pathsep + os.environ.get("PATH", "")
+os.environ["ANDROID_HOME"] = os.environ["ANDROID_SDK_ROOT"] = F["sdk"]      # never touch a real SDK
+for _v in ("ANDROID_AVD_HOME", "ANDROID_USER_HOME", "ANDROID_EMULATOR_HOME"):
+    os.environ.pop(_v, None)
 SHOTS = os.path.join(BASE, "shots")
 os.makedirs(SHOTS, exist_ok=True)
 # fake Maven repositories + GitHub Releases API on a local web server (no internet needed)
@@ -114,6 +117,11 @@ def shot(name):
         print("   (screenshot skipped: %s)" % e)
 
 
+def ttk_style_bg():
+    from tkinter import ttk
+    return str(ttk.Style(app).lookup("Treeview", "background")).upper()
+
+
 def tree_children(iid=""):
     return [(app.tree.item(c, "text").strip(), c) for c in app.tree.get_children(iid)]
 
@@ -166,6 +174,11 @@ pump(0.4)
 check("project chip shows name", "proj" in app.project_chip.cget("text"))
 check("modules from settings.gradle.kts", [m[0] for m in app.modules] == [":app"], app.modules)
 check("app module detected", app.app_module == ":app" and app.module_chip.cget("text") == "app")
+cur = app.current_tab()
+sel = app.tree.selection()
+check("first open shows the launcher activity, selected in the tree",
+      cur is not None and cur.path.endswith("MainActivity.kt") and sel
+      and app.tree.item(sel[0], "text").strip() == "MainActivity", (cur and cur.path, sel))
 
 # ---- Android view ----
 top = [t for t, _ in tree_children()]
@@ -181,7 +194,7 @@ files = [t for t, _ in tree_children(pkg)]
 check("class names without extension", "MainActivity" in files and "F1" in files, files[:5])
 res = find_child(app_node, "res"); open_node(res)
 rtypes = [t for t, _ in tree_children(res)]
-check("res grouped by type", rtypes == ["mipmap", "values"], rtypes)
+check("res grouped by type", rtypes == ["drawable", "mipmap", "values"], rtypes)
 mip = find_child(res, "mipmap"); open_node(mip)
 mk = [t for t, _ in tree_children(mip)]
 grp = find_child(mip, "ic_launcher (3)"); open_node(grp) if grp else None
@@ -190,6 +203,25 @@ check("qualifier group 'ic_launcher (3)' like AS", grp and [t for t, _ in tree_c
 vals = find_child(res, "values"); open_node(vals)
 check("strings.xml grouped across values-hi", any(t.startswith("strings.xml (2)") for t, _ in tree_children(vals)),
       tree_children(vals))
+# double-click opens the row under the mouse, even when the keyboard focus is elsewhere
+f3 = find_child(pkg, "F3")
+app.tree.focus(find_child(pkg, "F2"))
+app.tree.see(f3); pump(0.1)
+box = app.tree.bbox(f3)
+import tkinter as _tk  # noqa: E402
+app.on_tree_activate(types.SimpleNamespace(y=box[1] + 2, type=_tk.EventType.ButtonPress))
+pump(0.1)
+check("double-click opens the clicked file", app.current_tab().path.endswith("F3.kt"), app.current_tab().path)
+app.close_tab(ide.norm_path(app.current_tab().path))
+app.collapse_tree()
+for target, label in ((J("app", "src", "main", "res", "values-hi", "strings.xml"), "strings.xml (hi)"),
+                      (J("gradle", "libs.versions.toml"), "libs.versions.toml (Version Catalog)"),
+                      (J("app", "src", "test", "java", "com", "example", "demo", "ExampleTest.kt"), "ExampleTest")):
+    ok = app.reveal_in_tree(target)
+    sel = app.tree.selection()
+    check("Select Opened File finds %s" % label, ok and sel and app.tree.item(sel[0], "text").strip() == label,
+          (ok, sel and app.tree.item(sel[0], "text")))
+app.collapse_tree()
 gs = find_child("", "Gradle Scripts"); open_node(gs)
 gsk = [t for t, _ in tree_children(gs)]
 check("Gradle Scripts entries", gsk[:2] == ["build.gradle.kts (Project: proj)", "build.gradle.kts (Module :app)"]
@@ -1002,6 +1034,395 @@ for key in [k for k in app.tabs if "rename" in k.lower()]:
 fixture.rmtree(RDIR)
 app.rebuild_file_index()
 
+# ======================================================================
+# ---- emulator launcher ----
+from studio_lite import emulator as emu_mod, buildfix, sdk as sdk_mod, navigation as nav_mod, images as img_mod  # noqa: E402
+from studio_lite import templates as tpl_mod, git_tools as gt2  # noqa: E402
+GB = 1024 ** 3
+check("emulator RAM advice", not emu_mod.ram_advice(2048, {"total": 8 * GB, "used": 7 * GB, "gradle": 0, "kotlin": 0})[0]
+      and emu_mod.ram_advice(2048, {"total": 8 * GB, "used": 2 * GB, "gradle": 0, "kotlin": 0})[0])
+args = emu_mod.emulator_args("emulator", "X", 2048, "swiftshader_indirect")
+check("low-RAM emulator flags", args[1:] == ["-avd", "X", "-memory", "2048", "-gpu", "swiftshader_indirect",
+                                             "-no-boot-anim", "-no-snapshot-save", "-no-audio"], args)
+app.refresh_devices()
+app.refresh_emulators()
+check("emulators listed with API and RAM", wait_for(lambda: set(app.avds) == {"Pixel_7_API_34", "Small_Phone_API_30"}
+                                                    and app.avds["Small_Phone_API_30"]["api"] == "30"
+                                                    and app.avds["Pixel_7_API_34"]["ram"] == 4096, 10), app.avds)
+check("running emulator recognised", wait_for(lambda: app.running_avds.get("Pixel_7_API_34") == "emulator-5554", 10)
+      and app.avd_tree.set("Pixel_7_API_34", "info") == "Running"
+      and app.avd_tree.set("Small_Phone_API_30", "info") == "API 30 2.0 GB",
+      (app.running_avds, [app.avd_tree.set(i, "info") for i in app.avd_tree.get_children()]))
+app.show_tool("devices")
+app.avd_tree.focus("Small_Phone_API_30")
+app.start_emulator_dialog()
+pump(0.3)
+ewin, ram_var, gfx_var, boot_var, save_var, audio_var, wipe_var, advice, estart = app._emulator_ui
+check("start dialog defaults: 2 GB, no snapshot save, no audio", ram_var.get() == "2.0 GB" and not save_var.get()
+      and audio_var.get() and boot_var.get() == "Quick boot" and advice.cget("text"), advice.cget("text"))
+shot("22_emulator_dialog")
+estart()
+check("emulator starts and boots", wait_for(lambda: "Small Phone API 30 is ready" in app.status_left.cget("text"), 20),
+      app.status_left.cget("text"))
+emu_calls = open(F["emulator_log"]).read()
+check("started with the chosen options", "-avd Small_Phone_API_30 -memory 2048 -gpu auto -no-boot-anim "
+                                         "-no-snapshot-save -no-audio" in emu_calls, emu_calls)
+check("new emulator selected as the run device", wait_for(lambda: app.get_serial() == "emulator-5556", 10),
+      app.get_serial())
+app.avd_tree.focus("Small_Phone_API_30")
+app.stop_emulator()
+check("Stop closes it", wait_for(lambda: "emulator-5556" not in app.devices.values(), 10)
+      and app.get_serial() == "emulator-5554", app.devices)
+for p in getattr(app, "emulator_procs", {}).values():
+    p.kill()
+
+# ---- build-error fixer + SDK / JDK ----
+probs = buildfix.diagnose("Dependency 'androidx.core:core:1.17.0' requires libraries and applications that depend on "
+                          "it to compile against version 36 or later of the\n      Android APIs.\n")
+check("diagnose: compileSdk too low", probs and probs[0]["kind"] == "compile_sdk" and probs[0]["api"] == 36, probs)
+samples = {
+    "platform": "Failed to find target with hash string 'android-35' in: /sdk",
+    "licences": "Failed to install the following Android SDK packages as some licences have not been accepted.\n"
+                "     platforms;android-35 Android SDK Platform 35\n",
+    "jdk_old": "Android Gradle plugin requires Java 17 to run. You are currently using Java 11.",
+    "jdk_new": "BUG! exception in phase 'semantic analysis' Unsupported class file major version 65",
+    "gradle_old": "Minimum supported Gradle version is 8.9. Current version is 8.7.",
+    "memory": "Exception in thread \"main\" java.lang.OutOfMemoryError: Java heap space",
+    "sdk_location": "SDK location not found. Define a valid SDK location with an ANDROID_HOME environment variable",
+    "build_tools": "Failed to find Build Tools revision 34.0.0",
+    "exported": "android:exported needs to be explicitly specified for element <activity#com.x.Main>.",
+}
+wrong = {k: [p["kind"] for p in buildfix.diagnose(v)] for k, v in samples.items()
+         if not buildfix.diagnose(v) or buildfix.diagnose(v)[0]["kind"] != k}
+check("diagnose: platform, licences, JDK, Gradle, memory, SDK location...", not wrong, wrong)
+text_mem, mb = buildfix.raise_gradle_heap("org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8\nx=1\n")
+check("more memory for Gradle keeps the other settings", mb == 3072 and "-Xmx3072m -Dfile.encoding=UTF-8" in text_mem
+      and "x=1" in text_mem, text_mem)
+FAIL_TEXT = J(".fake_fail_text")
+with open(FAIL_TEXT, "w") as f:
+    f.write(samples["platform"].replace("35", "33"))
+app.make_project()
+check("failed build shows a fix", wait_job("build") and wait_for(lambda: app.fix_bar.winfo_ismapped(), 5)
+      and "Platform 33" in app.fix_label.cget("text"), getattr(app, "build_problems", None))
+shot("23_build_fix")
+os.remove(FAIL_TEXT)
+fix_btn = app.fix_buttons.winfo_children()[0]
+check("fix button says what it does", "Install platforms android-33" in fix_btn.cget("text"), fix_btn.cget("text"))
+fix_btn.invoke()
+check("fix installs with sdkmanager, then builds again",
+      wait_for(lambda: os.path.isdir(os.path.join(F["sdk"], "platforms", "android-33")), 15)
+      and wait_for(lambda: "build" in app.jobs or "BUILD SUCCESSFUL" in build_text(), 10) and wait_job("build", 30)
+      and "BUILD SUCCESSFUL" in build_text() and not app.fix_bar.winfo_ismapped(),
+      open(F["sdkmanager_log"]).read() if os.path.exists(F["sdkmanager_log"]) else "no sdkmanager call")
+check("sdkmanager got the SDK root and the licence answer",
+      "--sdk_root=%s platforms;android-33 | answered y: True" % F["sdk"] in open(F["sdkmanager_log"]).read())
+with open(FAIL_TEXT, "w") as f:
+    f.write("Dependency 'androidx.core:core:1.17.0' requires libraries and applications that depend on it to compile "
+            "against version 36 or later of the\n      Android APIs.\n")
+app.make_project()
+wait_job("build")
+check("compileSdk problem recognised", wait_for(lambda: "compileSdk 36" in app.fix_label.cget("text"), 5))
+os.remove(FAIL_TEXT)
+app.fix_buttons.winfo_children()[0].invoke()
+check("compileSdk updated in build.gradle.kts and rebuilt", wait_job("build", 30)
+      and "compileSdk = 36" in open(J("app", "build.gradle.kts")).read() and "BUILD SUCCESSFUL" in build_text())
+app.update_gradle({"compileSdk": "34"})
+with open(FAIL_TEXT, "w") as f:
+    f.write(samples["jdk_old"])
+app.make_project()
+wait_job("build")
+os.remove(FAIL_TEXT)
+check("JDK problem recognised", wait_for(lambda: "Java 17" in app.fix_label.cget("text"), 5), app.fix_label.cget("text"))
+jdks = sdk_mod.find_jdks()
+check("JDKs found (incl. ~/.jdks)", any(os.path.normcase(j[1]) == os.path.normcase(F["jdk17"]) and j[0] == 17
+                                        for j in jdks), jdks)
+app.fix_buttons.winfo_children()[0].invoke()
+check("JDK fix sets Gradle JDK, stops daemons, rebuilds", wait_job("build", 30)
+      and os.path.normcase(app.settings["gradle_jdk"]) == os.path.normcase(F["jdk17"])
+      and "JAVA_HOME=%s" % F["jdk17"] in build_text() and "--stop" in build_text(), build_text()[-600:])
+app.sdk_manager_dialog()
+pump(0.3)
+swin2, pkg_var, sinstall, jdk_var, jdk_labels, ssave = app._sdk_ui
+check("SDK Manager lists the SDK and JDKs", "17 - jdk-17.0.12" in jdk_labels and jdk_var.get().startswith("17"),
+      (jdk_labels, jdk_var.get()))
+shot("24_sdk_manager")
+jdk_var.set(jdk_labels[0])
+ssave()
+check("Gradle JDK back to automatic", app.settings["gradle_jdk"] == "")
+
+# ---- navigation ----
+decls = nav_mod.declarations("package a\nclass Foo(val x: Int) {\n    private fun bar() = 1\n    val baz: Int get() = 2\n"
+                             "}\nfun String.shout() = uppercase()\nobject Single\ninternal data class D(val a: Int)\n"
+                             "fun interface Click { fun on() }\n", ".kt")
+check("Kotlin declarations", [(n, k) for n, k, _, _ in decls] == [
+    ("Foo", "class"), ("bar", "fun"), ("baz", "val"), ("shout", "fun"), ("Single", "object"), ("D", "class"),
+    ("Click", "interface")], decls)
+jdecls = nav_mod.declarations("public class Foo {\n  private static final String TAG = \"x\";\n"
+                              "  public void run(int a) {\n    if (a > 0) {\n      return;\n    }\n  }\n}\n", ".java")
+check("Java declarations", [(n, k) for n, k, _, _ in jdecls] == [("Foo", "class"), ("TAG", "field"),
+                                                                  ("run", "method")], jdecls)
+NDIR = J("app", "src", "main", "java", "com", "example", "demo", "nav")
+os.makedirs(NDIR, exist_ok=True)
+HELPER = os.path.join(NDIR, "Helper.kt")
+USER = os.path.join(NDIR, "User.kt")
+with open(HELPER, "w", newline="\n") as f:
+    f.write("package com.example.demo.nav\n\nobject Helper {\n    fun greet(name: String) = \"hi $name\"\n}\n\n"
+            "fun String.shout() = uppercase()\n")
+with open(USER, "w", newline="\n") as f:
+    f.write("package com.example.demo.nav\n\nclass User {\n    fun go() {\n        Helper.greet(\"x\")\n"
+            "        \"a\".shout()\n        val s = R.string.app_name\n        val d = R.drawable.ic_arrow\n"
+            "    }\n}\n")
+app.refresh_tree()
+check("symbol index built", wait_for(lambda: "greet" in (getattr(app, "symbol_index", None) or {}).get("symbols", {})
+                                     and ("drawable", "ic_arrow") in app.symbol_index["res"], 15))
+utab = app.open_file(USER)
+utab.text.mark_set("insert", "5.17")             # inside greet
+app.goto_definition()
+pump(0.2)
+check("Ctrl+B jumps to the declaration", app.current_tab().path == HELPER
+      and app.current_tab().text.index("insert") == "4.8", (app.current_tab().path, app.current_tab().text.index("insert")))
+app.navigate_back(); pump(0.1)
+check("Back returns to the call", app.current_tab().path == USER and app.current_tab().text.index("insert") == "5.17",
+      app.current_tab().text.index("insert"))
+app.navigate_forward(); pump(0.1)
+check("Forward goes to the declaration again", app.current_tab().path == HELPER)
+app.select_tab(ide.norm_path(USER)); pump(0.1)
+utab.text.see("6.12"); pump(0.2)
+bx = utab.text.bbox("6.13")
+app.goto_definition(types.SimpleNamespace(widget=utab.text, x=bx[0] + 1, y=bx[1] + 2))
+pump(0.2)
+check("Ctrl+Click on an extension function", app.current_tab().path == HELPER
+      and app.current_tab().text.index("insert").startswith("7."), app.current_tab().text.index("insert"))
+app.select_tab(ide.norm_path(USER))
+utab.text.mark_set("insert", "8.29")             # ic_arrow
+app.goto_definition(); pump(0.2)
+check("R.drawable.x opens the drawable", app.current_tab().path.endswith("ic_arrow.xml"), app.current_tab().path)
+app.select_tab(ide.norm_path(USER))
+utab.text.mark_set("insert", "7.27")             # app_name: in values and values-hi
+app.goto_definition(); pump(0.3)
+cwin, centry, clb, shown_items, caccept = app._choose_ui
+check("two declarations: a chooser lists both", len(shown_items) == 2, shown_items)
+caccept(); pump(0.2)
+check("chooser jumps", app.current_tab().path.endswith("strings.xml"))
+app.select_tab(ide.norm_path(HELPER))
+app.current_tab().text.mark_set("insert", "4.10")
+app.goto_definition(); pump(0.5)
+check("Ctrl+B on a declaration finds its usages", wait_for(lambda: "usages of greet" in app.find_summary.cget("text")
+                                                           and "2 matches" in app.find_summary.cget("text"), 10),
+      app.find_summary.cget("text"))
+app.file_structure(); pump(0.3)
+cwin, centry, clb, shown_items, caccept = app._choose_ui
+check("File Structure lists the file's declarations", [i[0] for i in shown_items] == ["C Helper", "ƒ greet",
+                                                                                       "ƒ shout"], shown_items)
+centry.insert(0, "sho"); app._choose_ui[1].event_generate("<KeyRelease>"); pump(0.1)
+cwin.destroy()
+htab = app.current_tab()
+htab.text.insert("end", "fun brandNew() = 1\n")
+htab.save()
+check("saving updates the index", "brandNew" in app.symbol_index["symbols"])
+
+# ---- Git: change markers, diff, branches ----
+check("line changes: add / mod / del", gt2.line_changes(["a", "b", "c", "d"], ["a", "B", "c", "x", "d"]) ==
+      {2: "mod", 4: "add"} and gt2.line_changes(["a", "b", "c"], ["a", "c"]) == {1: "del"},
+      gt2.line_changes(["a", "b", "c"], ["a", "c"]))
+if app.git_root:
+    mtab = app.open_file(MAIN_KT)
+    mtab.text.edit_modified(False); mtab.reload()
+    head_lines = mtab.text.get("1.0", "end-1c").split("\n")
+    mtab.text.insert("1.0", "// brand new line\n")
+    mtab.text.delete("4.0", "4.end"); mtab.text.insert("4.0", "// changed")
+    mtab._on_key_release(types.SimpleNamespace(char="x", keysym="x"))
+    check("gutter shows added and changed lines",
+          wait_for(lambda: mtab.change_marks.get(1) == "add" and mtab.change_marks.get(4) == "mod", 5)
+          and wait_for(lambda: mtab.gutter.find_withtag("mark"), 3), mtab.change_marks)
+    shot("25_git_gutter")
+    app.show_diff(MAIN_KT); pump(0.3)
+    dwin, dtexts, drows = app._diff_ui
+    check("side-by-side diff", any(r[4] == "add" and r[3] == "// brand new line" for r in drows)
+          and any(r[4] == "mod" and r[3] == "// changed" for r in drows)
+          and dtexts[0].get("1.0", "end").count("\n") == dtexts[1].get("1.0", "end").count("\n"))
+    shot("26_diff")
+    dwin.destroy()
+    mtab.text.edit_modified(False); mtab.reload()
+    app.new_branch("feature-x")
+    check("new branch created and checked out", wait_job("git", 20) and wait_for(lambda: app.git_branch == "feature-x", 10)
+          and "feature-x" in app.list_branches(), app.git_branch)
+    app.checkout_branch("main")
+    check("switch branch", wait_job("git", 20) and wait_for(lambda: app.git_branch == "main", 10), app.git_branch)
+    app.new_branch("bad name")
+    check("invalid branch name refused", "not a valid branch name" in app.status_left.cget("text"))
+else:
+    print("SKIP git change tests (no repository)")
+
+# ---- device tools ----
+app.settings["media_dir"] = os.path.join(BASE, "media")
+app.last_media = None
+app.take_screenshot()
+check("screenshot saved as PNG", wait_for(lambda: app.last_media and os.path.isfile(app.last_media), 10)
+      and open(app.last_media, "rb").read(4) == b"\x89PNG", app.last_media)
+pump(0.3)
+shot("27_screenshot")
+for w in app.winfo_children():
+    if isinstance(w, ctk.CTkToplevel):
+        w.destroy()
+REC_FLAG = os.path.join(F["tools"], "recording")
+app.start_recording()
+check("recording started", wait_for(lambda: os.path.exists(REC_FLAG), 10) and "Stop" in app.btn_record.cget("text"))
+app.stop_recording()
+check("recording saved as MP4", wait_for(lambda: app.last_media and app.last_media.endswith(".mp4")
+                                         and os.path.isfile(app.last_media), 15)
+      and b"ftyp" in open(app.last_media, "rb").read(16) and "Record" in app.btn_record.cget("text"), app.last_media)
+app.show_tool("explorer"); pump(0.3)
+roots = {app.explorer_tree.item(i, "text").strip(): i for i in app.explorer_tree.get_children()}
+check("Device Explorer roots incl. the app's private files", "Phone storage (/sdcard)" in roots
+      and "App files: com.example.demo.debug" in roots, list(roots))
+
+
+def load_dir(iid):
+    done = []
+    app.load_explorer_dir(iid, then=lambda: done.append(1))
+    wait_for(lambda: done, 10)
+    return {app.explorer_tree.item(i, "text").strip(): i for i in app.explorer_tree.get_children(iid)}
+
+
+sd = load_dir(roots["Phone storage (/sdcard)"])
+check("folders listed", "Download" in sd and "DCIM" in sd, list(sd))
+dl = load_dir(sd["Download"])
+check("files with sizes", "notes.txt" in dl and app.explorer_tree.set(dl["notes.txt"], "size") == "21 B",
+      [(k, app.explorer_tree.set(v, "size")) for k, v in dl.items()])
+app.explorer_tree.focus(dl["notes.txt"])
+app._explorer_activate()
+check("double-click opens a copy in the editor", wait_for(lambda: app.current_tab()
+                                                          and app.current_tab().path.endswith("notes.txt"), 10)
+      and "hello from the phone" in app.current_tab().text.get("1.0", "end"))
+shot("28_device_explorer")
+appfiles = load_dir(roots["App files: com.example.demo.debug"])
+files_dir = load_dir(appfiles["files"])
+app.explorer_tree.focus(files_dir["state.json"])
+pulled = os.path.join(BASE, "state_copy.json")
+app.explorer_pull(local=pulled)
+check("save a private app file (run-as)", wait_for(lambda: os.path.isfile(pulled), 10)
+      and open(pulled).read() == '{"ok": true}\n')
+upload = os.path.join(BASE, "upload me.txt")
+with open(upload, "w") as f:
+    f.write("up")
+app.explorer_tree.focus(sd["Download"])
+app.explorer_push(local=upload)
+check("upload into a folder", wait_for(lambda: os.path.isfile(os.path.join(F["devicefs"], "sdcard", "Download",
+                                                                          "upload me.txt")), 10))
+dl = load_dir(sd["Download"])
+app.explorer_tree.focus(dl["upload me.txt"])
+app.explorer_delete()
+check("delete on the device", wait_for(lambda: not os.path.exists(os.path.join(F["devicefs"], "sdcard", "Download",
+                                                                              "upload me.txt")), 10))
+app.show_tool("terminal"); pump(0.2)
+term = app.consoles["terminal"]
+app.run_terminal("echo hello-term")
+check("terminal runs a command", wait_for(lambda: "hello-term" in term.content() and "[exit code 0]" in term.content(), 10),
+      term.content()[-300:])
+app.run_terminal("cd app")
+check("cd changes the terminal folder", os.path.normcase(app.terminal_cwd()) == os.path.normcase(J("app")))
+app.run_terminal("cd ..")
+app.run_terminal("exit 3")
+check("exit code shown", wait_for(lambda: "[exit code 3]" in term.content(), 10))
+app.run_terminal('"%s" -c "import time; time.sleep(30)"' % sys.executable)
+pump(0.5)
+app.stop_terminal()
+check("stop a running command", wait_for(lambda: "terminal" not in app.procs and "^C" in term.content(), 10))
+app.term_entry.insert(0, "x"); app._term_history(-1)
+check("Up recalls the last command", "time.sleep" in app.term_entry.get(), app.term_entry.get())
+shot("29_terminal")
+
+# ---- Logcat extras ----
+app.logcat_package_var.set("All apps"); app._on_logcat_apponly()
+app.clear_logcat()
+app.start_logcat()
+check("logcat lists installed apps", wait_for(lambda: "com.other.app" in app.logcat_app_menu.cget("values"), 10),
+      app.logcat_app_menu.cget("values"))
+wait_for(lambda: logcat_text().count("\n") > 10, 10)
+app.toggle_logcat_pause()
+before_pause = logcat_text()
+pump(0.6)
+check("pause freezes the view but keeps collecting", logcat_text() == before_pause
+      and "Resume (+" in app.logcat_pause_btn.cget("text"), app.logcat_pause_btn.cget("text"))
+app.toggle_logcat_pause()
+check("resume shows everything", len(logcat_text()) > len(before_pause))
+app.toggle_logcat_regex()
+app.logcat_filter.delete(0, "end"); app.logcat_filter.insert(0, r"info \d+$"); app._on_logcat_filter()
+lines = [l for l in logcat_text().splitlines() if l.strip()]
+check("regex filter", lines and all(re.search(r"info \d+$", l) for l in lines), lines[:3])
+app.logcat_filter.delete(0, "end"); app.logcat_filter.insert(0, "(unclosed"); app._on_logcat_filter()
+check("bad regex is flagged, not fatal", app.logcat_filter.cget("border_color") == config.DANGER)
+saved_log = os.path.join(BASE, "logcat.txt")
+app.logcat_filter.delete(0, "end"); app.toggle_logcat_regex()
+app.save_logcat(saved_log)
+check("save Logcat to a file", os.path.isfile(saved_log) and "MyTag" in open(saved_log).read())
+reset_adb_log()
+app.logcat_package_var.set("com.other.app"); app._on_logcat_apponly()
+check("pick another app", wait_for(lambda: "pidof -s com.other.app" in adb_calls(), 10)
+      and wait_for(lambda: "showing only com.other.app" in logcat_text(), 10))
+shot("30_logcat_extras")
+app.logcat_package_var.set("My app"); app._on_logcat_apponly()
+app.stop_logcat()
+
+# ---- live templates ----
+TPL = os.path.join(NDIR, "Tmpl.kt")
+with open(TPL, "w", newline="\n") as f:
+    f.write("package com.example.demo.nav\n\nclass Tmpl {\n    fun f() {\n        \n    }\n}\n")
+ttab = app.open_file(TPL)
+ttab.text.mark_set("insert", "5.8"); ttab.text.insert("insert", "logd")
+ttab._on_tab()
+body = ttab.text.get("1.0", "end-1c")
+check("logd + Tab expands, cursor inside the quotes", 'Log.d(TAG, "")' in body
+      and ttab.text.get("insert -1c", "insert +1c") == '""', body)
+check("missing import added after package", body.startswith("package com.example.demo.nav\n\nimport android.util.Log\n"),
+      body[:80])
+ttab.undo()
+check("one Ctrl+Z undoes the template", "logd" in ttab.text.get("1.0", "end") and "import" not in
+      ttab.text.get("1.0", "end"), ttab.text.get("1.0", "end"))
+ttab.text.mark_set("insert", "7.1"); ttab.text.insert("insert", "\ncomp")
+ttab._on_tab()
+check("comp: a Composable with the cursor at the name", "@Composable\nfun () {\n    \n}" in ttab.text.get("1.0", "end")
+      and ttab.text.get("insert", "insert +2c") == "()" and "import androidx.compose.runtime.Composable" in
+      ttab.text.get("1.0", "end"), ttab.text.get("1.0", "end"))
+ttab.text.mark_set("insert", "end-1c"); ttab.text.insert("insert", "\nxyz")
+ttab._on_tab()
+check("unknown word + Tab just indents", ttab.text.get("insert linestart", "insert").startswith("xyz "))
+check("Java templates", tpl_mod.expand("A.java", "sout", "")[0] == "System.out.println();")
+ttab.text.edit_modified(False)
+app.close_tab(ide.norm_path(TPL))
+
+# ---- images and vector drawables ----
+check("colour parsing", img_mod.parse_color("#F00") == (255, 0, 0, 255) and img_mod.parse_color("#80FF0000") ==
+      (255, 0, 0, 128) and img_mod.parse_color("?attr/colorControlNormal") == (117, 117, 117, 255))
+pts = img_mod.PathParser("M0,0 a1 1 0 001 1z").parse()
+check("arc flags without spaces", len(pts) == 1 and len(pts[0]) > 3 and abs(pts[0][-1][0] - 1) < 1e-6)
+PNG = J("app", "src", "main", "res", "mipmap-hdpi", "other.png")
+itab = app.open_file(PNG)
+pump(0.3)
+check("PNG opens as a picture", isinstance(itab, img_mod.ImageTab) and itab.image is not None
+      and "10 × 10 px" in itab.size_text and "10 × 10" in app.status_enc.cget("text"), itab.size_text)
+shot("31_image_tab")
+check("image tabs don't break Save All / sessions", app.save_all(quiet=True) is not False)
+app.save_session()
+VEC = J("app", "src", "main", "res", "drawable", "ic_arrow.xml")
+vtab = app.open_file(VEC)
+check("vector drawable gets a live preview", vtab.preview is not None and wait_for(lambda: vtab.preview.ok, 5))
+vimg, _ = img_mod.render_vector(vtab.text.get("1.0", "end-1c"), 48, vtab.preview._resolve)
+check("@color/ resolved from colors.xml", vimg.getpixel((24, 30))[:3] == (0x35, 0x74, 0xF0), vimg.getpixel((24, 30)))
+shot("32_vector_preview")
+vtab.text.delete("4.0", "4.end"); vtab.text.insert("4.0", '    <path android:fillColor="#000" android:pathData="M12,2Q" />')
+vtab._on_key_release(types.SimpleNamespace(char="x", keysym="x"))
+check("broken path: the preview says why", wait_for(lambda: not vtab.preview.ok, 5)
+      and "Can't preview" in vtab.preview.info.cget("text"), vtab.preview.info.cget("text"))
+vtab.text.edit_modified(False)
+app.close_tab(ide.norm_path(VEC)); app.close_tab(ide.norm_path(PNG))
+for key in [k for k in app.tabs if os.sep + "nav" + os.sep in k or "notes.txt" in k]:
+    app.tabs[key].text.edit_modified(False)
+    app.close_tab(key)
+fixture.rmtree(NDIR)
+app.rebuild_file_index()
+
 # ---- dependency update checker ----
 from studio_lite import deps, wizard, updates  # noqa: E402
 check("version order", deps.version_key("1.10.0") > deps.version_key("1.9.2")
@@ -1111,21 +1532,79 @@ app.check_for_updates(manual=True)
 check("pre-releases ignored", wait_for(lambda: app.update_info != "unset", 10) and app.update_info is None)
 check("checked at most once a day", app.settings["last_update_check"] > time.time() - 60)
 
-# ---- appearance: Light theme + UI scale ----
+# ---- appearance: Light theme + UI scale, applied live ----
+from studio_lite import appearance  # noqa: E402
+
+
+def color_snapshot():
+    """Every colour of every widget, to check a Dark -> Light -> Dark round trip changes nothing."""
+    snap = {}
+    for w in appearance.all_widgets(app):
+        if isinstance(w, appearance.CTK_CLASSES):
+            for attr in appearance.CTK_COLOR_ATTRS:
+                try:
+                    snap[(str(w), attr)] = str(w.cget(attr))
+                except Exception:  # noqa: BLE001
+                    pass
+            continue
+        try:
+            keys = set(w.keys())
+        except Exception:  # noqa: BLE001
+            continue
+        for opt in appearance.TK_COLOR_OPTIONS:
+            if opt in keys:
+                snap[(str(w), opt)] = str(w.cget(opt))
+    return snap
+
+
+check("every palette colour maps one way", not appearance.palette_conflicts(), appearance.palette_conflicts())
+app.select_tab(ide.norm_path(APP_KTS)) if ide.norm_path(APP_KTS) in app.tabs else app.open_file(APP_KTS)
+pump(0.3)
+before = color_snapshot()
+top_h, tree_font = app.top_bar.winfo_reqheight(), app.uf(11).actual("size")
 app.open_settings()
 pump(0.3)
 ui_theme_var, ui_scale_var, updates_var = app._settings_appearance
 ui_theme_var.set("Light"); ui_scale_var.set("125%")
 swin = app._settings_ui[0]
 [w for w in walk(swin) if isinstance(w, ctk.CTkButton) and w.cget("text") == "OK"][0].invoke()
-pump(0.2)
+pump(0.5)
 saved = json.load(open(config.SETTINGS_FILE))
 check("appearance saved", saved["ui_theme"] == "Light" and saved["ui_scale"] == 125
       and saved["theme"] == "Android Studio Light", (saved["ui_theme"], saved["ui_scale"], saved["theme"]))
-check("restart offered", [w.cget("text") for w in app.status_actions.winfo_children()] == ["Restart now"])
-cmd, cwd = app.restart_command()
-check("restart command runs the package", cmd[1:] == ["-m", "studio_lite"]
-      and os.path.isfile(os.path.join(cwd, "studio_lite", "__main__.py")), (cmd, cwd))
+from studio_lite import layout as layout_mod  # noqa: E402
+cur_tab = app.current_tab()
+check("Light theme applied without a restart",
+      config.UI_THEME == "Light" and layout_mod.BG_COLOR == "#FFFFFF"
+      and app.status_left.master.cget("bg").upper() == "#F7F8FA"
+      and app.btn_tools.cget("fg_color").upper() == "#EBECF0" and app.cget("fg_color").upper() == "#F7F8FA"
+      and cur_tab.text.cget("bg").upper() == "#FFFFFF"
+      and ttk_style_bg() == "#F7F8FA" and ctk.get_appearance_mode() == "Light",
+      (config.UI_THEME, app.status_left.master.cget("bg"), app.btn_tools.cget("fg_color"), cur_tab.text.cget("bg"),
+       ttk_style_bg()))
+check("UI scale applied without a restart", app.uf(11).actual("size") == round(11 * 1.25)
+      and app.top_bar.cget("height") == round(42 * 1.25)
+      and ctk.ScalingTracker.widget_scaling == 1.25
+      and int(app.fonts["normal"].actual("size")) == round(app.settings["font_size"] * 1.25),
+      (app.uf(11).actual("size"), app.top_bar.cget("height"), ctk.ScalingTracker.widget_scaling))
+app.find_in_files(); pump(0.3)
+fwin = app._find_ui[0]
+check("dialogs opened afterwards are light and bigger", fwin.cget("fg_color").upper() == "#FFFFFF"
+      and fwin.winfo_width() >= int(520 * 1.25 * app.window_scaling()) - 2, (fwin.cget("fg_color"), fwin.winfo_width()))
+shot("19_light_125_live")
+fwin.destroy(); pump(0.1)
+app.apply_ui_theme("Dark"); app.apply_ui_scale(1.0)
+app.settings.update(ui_theme="Dark", ui_scale=100, theme="Android Studio Dark")
+for t in app.tabs.values():
+    t.apply_settings()
+pump(0.5)
+after = color_snapshot()
+diff = [(k, before[k], after[k]) for k in before if k in after and before[k].lower() != after[k].lower()
+        and before[k].startswith("#")                    # CustomTkinter's own named colours follow its mode
+        and k[0] != str(app.status_left)]                # the status text colour changes with each message
+check("Dark -> Light -> Dark round trip restores every colour", not diff, diff[:8])
+check("and every size", app.top_bar.winfo_reqheight() == top_h and app.uf(11).actual("size") == tree_font,
+      (app.top_bar.winfo_reqheight(), top_h))
 for theme, scale, name in (("Light", 125, "19_light_125"), ("Dark", 150, "20_dark_150"), ("Light", 100, "21_light")):
     look_home = os.path.join(BASE, "home_" + name)
     os.makedirs(look_home, exist_ok=True)

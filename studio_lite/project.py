@@ -4,6 +4,7 @@ import glob
 import os
 import re
 import threading
+import xml.etree.ElementTree as ET
 import tkinter as tk
 from tkinter import filedialog, messagebox
 
@@ -13,6 +14,27 @@ from .config import (BG_COLOR, BUTTON_HOVER, GRADLE_FIELDS, PRIMARY_COLOR, PRIMA
                      SURFACE_COLOR, SURFACE_ELEVATED, TEXT_PRIMARY, TEXT_SECONDARY, save_settings)
 from .signing import build_type_of
 from .util import (FileLoadError, find_field, mask_comments, norm_path, read_text_file, write_text_file)
+
+
+ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
+
+
+def launcher_activity_name(manifest):
+    """Simple class name of the activity with the MAIN / LAUNCHER intent filter, or None."""
+    try:
+        root = ET.parse(manifest).getroot()
+    except (OSError, ET.ParseError):
+        return None
+    for act in root.iter():
+        if act.tag not in ("activity", "activity-alias"):
+            continue
+        for f in act.iter("intent-filter"):
+            actions = {a.get(ANDROID_NS + "name") for a in f.iter("action")}
+            cats = {c.get(ANDROID_NS + "name") for c in f.iter("category")}
+            if "android.intent.action.MAIN" in actions and "android.intent.category.LAUNCHER" in cats:
+                name = act.get(ANDROID_NS + "targetActivity") or act.get(ANDROID_NS + "name") or ""
+                return name.rsplit(".", 1)[-1] or None
+    return None
 
 
 class ProjectMixin:
@@ -50,6 +72,8 @@ class ProjectMixin:
         self.log("Opened project: %s" % self.project_path)
         self.detect_git()
         self.restore_session()
+        if not self.tabs:              # first time (or nothing was open): show the app's main screen code
+            self.open_main_source()
         self.start_lsp()
 
     def close_project(self):
@@ -99,6 +123,7 @@ class ProjectMixin:
     def _set_file_index(self, gen, files, by_name):
         if gen == self._index_gen:
             self.file_index, self.files_by_name = files, by_name
+            self.rebuild_symbol_index()           # Go to Definition
 
     def resolve_source(self, cls, filename):
         """Project file for a stack frame like com.app.MainActivity$1 + MainActivity.kt, or None."""
@@ -127,11 +152,16 @@ class ProjectMixin:
         self.refresh_tree(keep_open=False)
 
     # --- generic lazy tree ---
-    def _tree_add(self, parent, text, key, path=None, is_file=False, loader=None, icon=None, open_keys=(), tag=None):
+    def _tree_add(self, parent, text, key, path=None, is_file=False, loader=None, icon=None, open_keys=(), tag=None,
+                  covers=(), exact=(), files=()):
+        """covers: folders whose files are somewhere below this node; exact: folders whose files are its
+        direct children (Android view packages). Used to reveal a file in the tree."""
         git_tag = self.git_tag_for_path(path) if path else None
         iid = self.tree.insert(parent, "end", text=" " + text, image=icon or "",
                                tags=(git_tag or tag or ("file" if is_file else "dir"),))
-        self.tree_nodes[iid] = {"path": path, "key": key, "loader": loader, "file": is_file}
+        self.tree_nodes[iid] = {"path": path, "key": key, "loader": loader, "file": is_file,
+                                "covers": [norm_path(c) for c in covers or ((path,) if path and not is_file else ())],
+                                "exact": [norm_path(c) for c in exact], "files": {norm_path(f) for f in files}}
         if loader:
             if key in open_keys:
                 self.tree.item(iid, open=True)
@@ -141,7 +171,10 @@ class ProjectMixin:
         return iid
 
     def on_tree_open(self, event=None):
-        iid = self.tree.focus()
+        self._load_tree_node(self.tree.focus())
+
+    def _load_tree_node(self, iid):
+        """Fill a lazily loaded node (it has one empty placeholder child until opened)."""
         node = self.tree_nodes.get(iid)
         children = self.tree.get_children(iid)
         if node and node["loader"] and len(children) == 1 and children[0] not in self.tree_nodes:
@@ -149,10 +182,88 @@ class ProjectMixin:
             node["loader"](iid, ())
 
     def on_tree_activate(self, event=None):
-        node = self.tree_nodes.get(self.tree.focus())
+        # The row under the mouse, not the keyboard focus: they can differ right after a click that
+        # expanded a folder, which made a double-click sometimes open nothing.
+        iid = self.tree.identify_row(event.y) if event is not None and getattr(event, "y", None) is not None \
+            and getattr(event, "type", None) != tk.EventType.KeyPress else ""
+        iid = iid or self.tree.focus()
+        node = self.tree_nodes.get(iid)
         if node and node["file"] and node["path"]:
-            self.open_file(node["path"])
+            self.tree.focus(iid)
+            self.tree.selection_set(iid)
+            if os.path.isfile(node["path"]):
+                self.open_file(node["path"])
+            else:
+                self.notify("%s no longer exists (Reload from Disk)." % os.path.basename(node["path"]), "t_warn")
             return "break"
+        return None
+
+    # ----- find a file in the tree -----
+    def reveal_in_tree(self, path=None):
+        """Open the tree down to a file and select it (Select Opened File)."""
+        if path is None:
+            tab = self.current_tab()
+            if tab is None:
+                return False
+            path = tab.path
+        target = norm_path(path)
+        parent_dir = os.path.dirname(target)
+        iid = ""
+        for _ in range(40):
+            best, best_score = None, 0
+            for child in self.tree.get_children(iid):
+                node = self.tree_nodes.get(child)
+                if not node:
+                    continue
+                if node["path"] and norm_path(node["path"]) == target:
+                    best, best_score = child, 10 ** 6
+                    break
+                score = max([10 ** 5 if target in node["files"] else 0] +
+                            [len(c) + 1000 for c in node["exact"] if c == parent_dir] +
+                            [len(c) for c in node["covers"] if target.startswith(c + os.sep)] + [0])
+                if score > best_score:
+                    best, best_score = child, score
+            if best is None:
+                return False
+            node = self.tree_nodes[best]
+            if node["file"] or best_score == 10 ** 6:
+                self.show_tool("project")
+                self.tree.see(best)
+                self.tree.focus(best)
+                self.tree.selection_set(best)
+                return True
+            self._load_tree_node(best)
+            self.tree.item(best, open=True)
+            iid = best
+        return False
+
+    # ----- the app's main screen -----
+    def launcher_activity_file(self):
+        """Source file of the launcher activity (MAIN + LAUNCHER intent filter), else the first Kotlin/Java
+        file of the app module."""
+        mdir = self.app_module_dir
+        if not mdir:
+            return None
+        main = os.path.join(mdir, "src", "main")
+        roots = [os.path.join(main, d) for d in ("java", "kotlin") if os.path.isdir(os.path.join(main, d))]
+        wanted = launcher_activity_name(os.path.join(main, "AndroidManifest.xml"))
+        first = None
+        for root in roots:
+            for dirpath, dirnames, filenames in os.walk(root):
+                dirnames.sort()
+                for f in sorted(filenames):
+                    stem, ext = os.path.splitext(f)
+                    if ext not in (".kt", ".java"):
+                        continue
+                    if wanted and stem == wanted:
+                        return os.path.join(dirpath, f)
+                    first = first or os.path.join(dirpath, f)
+        return first
+
+    def open_main_source(self):
+        path = self.launcher_activity_file()
+        if path and self.open_file(path) is not None:
+            self.reveal_in_tree(path)
 
     def collapse_tree(self):
         def close(iid):
@@ -205,10 +316,12 @@ class ProjectMixin:
     def _build_android_view(self, open_keys):
         for gpath, mdir, _ in self.modules:
             self._tree_add("", gpath.lstrip(":").replace(":", "/"), "av:mod:" + gpath, path=mdir,
-                           icon=self.icons["folder:module"], open_keys=open_keys,
+                           icon=self.icons["folder:module"], open_keys=open_keys, covers=(mdir,),
                            loader=lambda i, ok, d=mdir, g=gpath: self._load_android_module(i, d, g, ok))
         self._tree_add("", "Gradle Scripts", "av:gradle", icon=self.icons["folder:gradle"], open_keys=open_keys,
-                       loader=self._load_gradle_scripts)
+                       loader=self._load_gradle_scripts, exact=(self.project_path,
+                                                                os.path.join(self.project_path, "gradle"),
+                                                                os.path.join(self.project_path, "gradle", "wrapper")))
 
     def _load_android_module(self, iid, mdir, gpath, open_keys):
         main = os.path.join(mdir, "src", "main")
@@ -216,6 +329,7 @@ class ProjectMixin:
         k = "av:%s:" % gpath
         if os.path.isfile(manifest):
             self._tree_add(iid, "manifests", k + "manifests", icon=self.icons["folder:dir"], open_keys=open_keys,
+                           exact=(main,),
                            loader=lambda i, ok: self._tree_add(i, "AndroidManifest.xml", manifest, path=manifest,
                                                                is_file=True, icon=self.file_icon(manifest)))
         roots = []
@@ -226,6 +340,7 @@ class ProjectMixin:
                     roots.append((r, suffix))
         if roots:
             self._tree_add(iid, "kotlin+java", k + "src", icon=self.icons["folder:src"], open_keys=open_keys,
+                           covers=[r for r, _ in roots],
                            loader=lambda i, ok: self._load_packages(i, roots, k, ok))
         for name, key, icon in (("cpp", "cpp", "folder:src"), ("assets", "assets", "folder:dir")):
             d = os.path.join(main, name)
@@ -234,7 +349,7 @@ class ProjectMixin:
                                loader=lambda i, ok, p=d: self._load_dir(i, p, ok))
         res = os.path.join(main, "res")
         if os.path.isdir(res):
-            self._tree_add(iid, "res", k + "res", icon=self.icons["folder:res"], open_keys=open_keys,
+            self._tree_add(iid, "res", k + "res", icon=self.icons["folder:res"], open_keys=open_keys, covers=(res,),
                            loader=lambda i, ok: self._load_res(i, res, k, ok))
 
     def _load_packages(self, iid, roots, k, open_keys):
@@ -249,7 +364,7 @@ class ProjectMixin:
         order = {"": 0, " (androidTest)": 1, " (test)": 2}
         for suffix, name in sorted(packages, key=lambda p: (order.get(p[0], 3), p[1])):
             dirs = packages[(suffix, name)]
-            self._tree_add(iid, name + suffix, "%spkg:%s%s" % (k, name, suffix), open_keys=open_keys,
+            self._tree_add(iid, name + suffix, "%spkg:%s%s" % (k, name, suffix), open_keys=open_keys, exact=dirs,
                            icon=self.icons["folder:test" if suffix else "folder:dir"],
                            loader=lambda i, ok, ds=dirs: self._load_package_files(i, ds))
 
@@ -277,6 +392,7 @@ class ProjectMixin:
             return
         for rtype in sorted(types):
             self._tree_add(iid, rtype, "%sres:%s" % (k, rtype), icon=self.icons["folder:dir"], open_keys=open_keys,
+                           exact=[d for _, d in types[rtype]],
                            loader=lambda i, ok, q=types[rtype], t=rtype: self._load_res_type(i, q, k, t, ok))
 
     def _load_res_type(self, iid, qualified_dirs, k, rtype, open_keys):
@@ -298,7 +414,7 @@ class ProjectMixin:
             else:
                 title = "%s (%d)" % (names.pop() if len(names) == 1 else base, len(items))
                 self._tree_add(iid, title, "%sresgrp:%s:%s" % (k, rtype, base), icon=self.icons["folder:dir"],
-                               open_keys=open_keys,
+                               open_keys=open_keys, files=[p for _, _, p in items],
                                loader=lambda i, ok, its=items: [
                                    self._tree_add(i, "%s (%s)" % (n, q or "default"), p, path=p, is_file=True,
                                                   icon=self.file_icon(n)) for q, n, p in its])

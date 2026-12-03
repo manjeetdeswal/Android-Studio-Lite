@@ -9,32 +9,126 @@ IS_WIN = os.name == "nt"
 PY = sys.executable
 
 FAKE_ADB = r'''
-import os, sys, time
-log = os.path.join(os.path.dirname(os.path.abspath(__file__)), "adb_calls.log")
+import os, shlex, shutil, sys, time
+HERE = os.path.dirname(os.path.abspath(__file__))
+FS = os.path.join(HERE, "devicefs")          # the fake phone's files
+log = os.path.join(HERE, "adb_calls.log")
 with open(log, "a", encoding="utf-8") as f:
     f.write(" ".join(sys.argv[1:]) + "\n")
 args = sys.argv[1:]
+serial = ""
 if args[:1] == ["-s"]:
-    args = args[2:]
+    serial, args = args[1], args[2:]
 cmd = args[0] if args else ""
+small_flag = os.path.join(HERE, "emu_small_running")
+def local(path):
+    return os.path.join(FS, *[p for p in path.split("/") if p])
+def ls(path):
+    p = local(path)
+    if not os.path.isdir(p):
+        print("ls: %s: No such file or directory" % path)
+        return 1
+    print("total 8")
+    for name in sorted(os.listdir(p)):
+        full = os.path.join(p, name)
+        d = os.path.isdir(full)
+        print("%s 2 u0_a1 u0_a1 %8d 2024-05-06 10:11 %s" % ("drwxrwx--x" if d else "-rw-rw----",
+                                                            4096 if d else os.path.getsize(full), name))
+    return 0
+def shell(words):
+    if words[:1] == ["run-as"]:
+        pkg, words = words[1], words[2:]
+        if pkg != "com.example.demo.debug" and pkg != "com.example.demo":
+            print("run-as: package not debuggable: " + pkg)
+            return 1
+    if not words:
+        return 0
+    c = words[0]
+    if c == "pidof":
+        print(4321)
+    elif c == "monkey":
+        print("Events injected: 1")
+    elif c == "am":
+        print("")
+    elif c == "getprop":
+        print("1")
+    elif c == "ls":
+        return ls(words[-1])
+    elif c == "rm":
+        target = local(words[-1])
+        if os.path.isdir(target):
+            shutil.rmtree(target)
+        elif os.path.exists(target):
+            os.remove(target)
+    elif c == "cp":
+        shutil.copy(local(words[1]), local(words[2]))
+    elif c == "cat":
+        sys.stdout.buffer.write(open(local(words[1]), "rb").read())
+    elif c == "pm":
+        print("package:com.example.demo.debug")
+        print("package:com.other.app")
+    elif c == "screenrecord":
+        rec = os.path.join(HERE, "recording")
+        open(rec, "w").close()
+        start = time.time()
+        while os.path.exists(rec) and time.time() - start < 20:
+            time.sleep(0.05)
+        os.makedirs(local("/sdcard"), exist_ok=True)
+        open(local(words[-1]), "wb").write(b"\x00\x00\x00\x18ftypmp42 fake video")
+    elif c == "pkill":
+        rec = os.path.join(HERE, "recording")
+        if os.path.exists(rec):
+            os.remove(rec)
+    return 0
 if cmd == "start-server":
     sys.exit(0)
 if cmd == "devices":
     print("List of devices attached")
     print("emulator-5554          device product:sdk model:Pixel_7 device:x transport_id:1")
+    if os.path.exists(small_flag):
+        print("emulator-5556          device product:sdk model:Small_Phone device:y transport_id:3")
     print("ABC123   unauthorized usb:1")
     print("")
 elif cmd == "connect":
     print("connected to " + args[1])
+elif cmd == "emu":
+    if args[1:3] == ["avd", "name"]:
+        print({"emulator-5554": "Pixel_7_API_34", "emulator-5556": "Small_Phone_API_30"}.get(serial, "?"))
+        print("OK")
+    elif args[1:2] == ["kill"]:
+        if serial == "emulator-5556" and os.path.exists(small_flag):
+            os.remove(small_flag)
+        print("OK: killing emulator, bye bye")
+elif cmd == "exec-out":
+    words = args[1:] if len(args) > 2 else shlex.split(args[1])
+    if words[:2] == ["screencap", "-p"]:
+        from PIL import Image
+        import io
+        buf = io.BytesIO()
+        Image.new("RGB", (108, 240), (30, 120, 200)).save(buf, "PNG")
+        sys.stdout.buffer.write(buf.getvalue())
+    else:
+        sys.exit(shell(words))
+elif cmd == "pull":
+    src, dst = local(args[1]), args[2]
+    if not os.path.exists(src):
+        print("adb: error: remote object '%s' does not exist" % args[1])
+        sys.exit(1)
+    if os.path.isdir(src):
+        shutil.copytree(src, os.path.join(dst, os.path.basename(src)) if os.path.isdir(dst) else dst)
+    else:
+        shutil.copy(src, dst)
+    print("%s: 1 file pulled." % args[1])
+elif cmd == "push":
+    dst = local(args[2])
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copy(args[1], dst)
+    print("%s: 1 file pushed." % args[1])
 elif cmd == "shell":
-    if args[1] == "pidof":
-        print(4321)
-    elif args[1] == "monkey":
-        print("Events injected: 1")
-    elif args[1] == "am":
-        print("")
+    words = args[1:] if len(args) > 2 else shlex.split(args[1]) if len(args) > 1 else []
+    sys.exit(shell(words))
 elif cmd == "logcat":
-    crash = os.path.join(os.path.dirname(os.path.abspath(__file__)), "crash_now")
+    crash = os.path.join(HERE, "crash_now")
     n = 0
     while True:
         n += 1
@@ -50,11 +144,54 @@ elif cmd == "logcat":
         time.sleep(0.05)
 '''
 
+FAKE_SDKMANAGER = r'''
+import os, sys
+HERE = os.path.dirname(os.path.abspath(__file__))
+answers = sys.stdin.read()
+with open(os.path.join(HERE, "sdkmanager_calls.log"), "a") as f:
+    f.write(" ".join(sys.argv[1:]) + " | answered y: %s\n" % ("y" in answers))
+root = next(a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--sdk_root="))
+for pkg in sys.argv[1:]:
+    if pkg.startswith("--"):
+        continue
+    folder = os.path.join(root, *pkg.split(";"))
+    os.makedirs(folder, exist_ok=True)
+    print("Installing " + pkg)
+if "--licenses" in sys.argv:
+    print("All SDK package licenses accepted")
+print("done")
+'''
+
+FAKE_EMULATOR = r'''
+import os, sys, time
+HERE = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(HERE, "emulator_calls.log"), "a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\n")
+if sys.argv[1:] == ["-list-avds"]:
+    print("INFO    | Storing crashdata in: /tmp/x")
+    print("Pixel_7_API_34")
+    print("Small_Phone_API_30")
+    sys.exit(0)
+print("INFO    | Android emulator version 35.1")
+sys.stdout.flush()
+open(os.path.join(HERE, "emu_small_running"), "w").close()
+time.sleep(30)
+'''
+
 FAKE_GRADLE = r'''
 import os, sys, zipfile
 print("fake gradle args: " + " ".join(sys.argv[1:]))
 print("ANDROID_SERIAL=" + os.environ.get("ANDROID_SERIAL", ""))
+print("JAVA_HOME=" + os.environ.get("JAVA_HOME", ""))
 proj = os.getcwd()
+if "--stop" in sys.argv:
+    print("Stopping Daemon(s)")
+    sys.exit(0)
+fail_text = os.path.join(proj, ".fake_fail_text")
+if os.path.exists(fail_text):          # the tests choose the error message
+    print(open(fail_text, encoding="utf-8").read())
+    print("BUILD FAILED in 1s")
+    sys.exit(1)
 if os.path.exists(os.path.join(proj, ".fake_fail")):
     path = os.path.join(proj, "app", "src", "main", "java", "com", "example", "demo", "MainActivity.kt")
     uri = "file:///" + path.replace(os.sep, "/").lstrip("/")
@@ -174,6 +311,27 @@ android {
 '''
 
 
+MANIFEST = """<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:label="@string/app_name">
+        <activity android:name=".Settings" android:exported="false" />
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+"""
+
+VECTOR = """<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="@color/brand" android:pathData="M12,2L22,22L2,22Z" />
+</vector>
+"""
+
+
 def _make_writable_and_retry(func, path, _exc):
     # Git marks its object files read-only; on Windows shutil.rmtree can't delete those without this.
     for p in (path, os.path.dirname(path)):
@@ -223,7 +381,7 @@ def create(base):
     j = lambda *p: os.path.join(proj, *p)
     for d in ("app/src/main/java/com/example/demo", "app/src/test/java/com/example/demo", "app/src/main/res/mipmap-hdpi",
               "app/src/main/res/mipmap-xhdpi", "app/src/main/res/mipmap-anydpi-v26", "app/src/main/res/values",
-              "app/src/main/res/values-hi", "gradle"):
+              "app/src/main/res/values-hi", "app/src/main/res/drawable", "gradle"):
         os.makedirs(j(*d.split("/")))
     files = {
         "settings.gradle.kts": 'rootProject.name = "Demo"\ninclude(":app")\n',
@@ -231,8 +389,10 @@ def create(base):
         "gradle.properties": "org.gradle.jvmargs=-Xmx4g\n# comment\nandroid.useAndroidX=true\n",
         "gradle/libs.versions.toml": '[versions]\nagp = "8.7.3"\n',
         "app/build.gradle.kts": APP_GRADLE,
-        "app/src/main/AndroidManifest.xml": '<manifest xmlns:android="http://schemas.android.com/apk/res/android"/>\n',
+        "app/src/main/AndroidManifest.xml": MANIFEST,
         "app/src/main/res/values/strings.xml": '<resources>\n    <string name="app_name">Demo</string>\n</resources>\n',
+        "app/src/main/res/values/colors.xml": '<resources>\n    <color name="brand">#FF3574F0</color>\n</resources>\n',
+        "app/src/main/res/drawable/ic_arrow.xml": VECTOR,
         "app/src/main/res/values-hi/strings.xml": '<resources><string name="app_name">Demo</string></resources>\n',
         "app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml": "<adaptive-icon/>\n",
         "app/src/test/java/com/example/demo/ExampleTest.kt": "class ExampleTest\n",
@@ -252,12 +412,47 @@ def create(base):
 
     scripts = {}
     for name, code in (("fake_adb.py", FAKE_ADB), ("fake_gradle.py", FAKE_GRADLE),
-                       ("fake_scrcpy.py", FAKE_SCRCPY), ("fake_lsp.py", FAKE_LSP)):
+                       ("fake_scrcpy.py", FAKE_SCRCPY), ("fake_lsp.py", FAKE_LSP),
+                       ("fake_emulator.py", FAKE_EMULATOR)):
         scripts[name] = os.path.join(tools, name)
         with open(scripts[name], "w", encoding="utf-8") as f:
             f.write(code)
     _shim(tools, "adb", scripts["fake_adb.py"])
     scrcpy = _shim(tools, "scrcpy", scripts["fake_scrcpy.py"])
+    _shim(tools, "emulator", scripts["fake_emulator.py"])
+    # the fake phone's files (Device Explorer)
+    for rel, data in (("sdcard/Download/notes.txt", b"hello from the phone\n"), ("sdcard/DCIM/.keep", b""),
+                      ("data/data/com.example.demo.debug/files/state.json", b'{"ok": true}\n'),
+                      ("data/local/tmp/.keep", b"")):
+        path = os.path.join(tools, "devicefs", *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+    # a fake Android SDK (platforms, build tools, sdkmanager) and a fake JDK 17
+    sdk = os.path.join(base, "sdk")
+    for d in ("platforms/android-34", "platforms/android-36", "build-tools/35.0.0", "platform-tools"):
+        os.makedirs(os.path.join(sdk, *d.split("/")))
+    sm_dir = os.path.join(sdk, "cmdline-tools", "latest", "bin")
+    os.makedirs(sm_dir)
+    sm_script = os.path.join(tools, "fake_sdkmanager.py")
+    with open(sm_script, "w", encoding="utf-8") as f:
+        f.write(FAKE_SDKMANAGER.replace("HERE = os.path.dirname(os.path.abspath(__file__))",
+                                        "HERE = %r" % tools))
+    _shim(sm_dir, "sdkmanager", sm_script)
+    jdk = os.path.join(home, ".jdks", "jdk-17.0.12")
+    os.makedirs(os.path.join(jdk, "bin"))
+    with open(os.path.join(jdk, "release"), "w") as f:
+        f.write('IMPLEMENTOR="Eclipse Adoptium"\nJAVA_VERSION="17.0.12"\n')
+    open(os.path.join(jdk, "bin", "java.exe" if IS_WIN else "java"), "w").close()
+    # Android Virtual Devices
+    avd = os.path.join(home, ".android", "avd")
+    for name, ram, api in (("Pixel_7_API_34", "4096M", 34), ("Small_Phone_API_30", "2048", 30)):
+        os.makedirs(os.path.join(avd, name + ".avd"))
+        with open(os.path.join(avd, name + ".ini"), "w") as f:
+            f.write("path=%s\n" % os.path.join(avd, name + ".avd"))
+        with open(os.path.join(avd, name + ".avd", "config.ini"), "w") as f:
+            f.write("hw.ramSize=%s\nimage.sysdir.1=system-images/android-%d/google_apis/x86_64/\n"
+                    "avd.ini.displayname=%s\n" % (ram, api, name.replace("_", " ")))
     # project wrapper: gradlew.bat on Windows; gradlew (deliberately NOT executable) elsewhere
     if IS_WIN:
         with open(j("gradlew.bat"), "w") as f:
@@ -269,7 +464,9 @@ def create(base):
     return {"base": base, "proj": proj, "tools": tools, "home": home, "scrcpy": scrcpy,
             "lsp_cmd": '"%s" "%s"' % (PY, scripts["fake_lsp.py"]),
             "adb_log": os.path.join(tools, "adb_calls.log"), "scrcpy_log": os.path.join(tools, "scrcpy_calls.log"),
-            "crash_flag": os.path.join(tools, "crash_now")}
+            "crash_flag": os.path.join(tools, "crash_now"), "avd_home": avd,
+            "devicefs": os.path.join(tools, "devicefs"), "emulator_log": os.path.join(tools, "emulator_calls.log"),
+            "sdk": sdk, "jdk17": jdk, "sdkmanager_log": os.path.join(tools, "sdkmanager_calls.log")}
 
 
 def serve(folder):

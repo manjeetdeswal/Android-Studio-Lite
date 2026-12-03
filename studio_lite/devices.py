@@ -6,13 +6,14 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 import webbrowser
 from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
 from .config import (APP_NAME, BUTTON_HOVER, DANGER, DANGER_HOVER, IS_WIN, LOGCAT_LEVELS, NO_DEVICE, ON_ACCENT,
-                     SURFACE_ELEVATED, TEXT_PRIMARY, save_settings)
+                     PRIMARY_COLOR, SURFACE_ELEVATED, TEXT_PRIMARY, save_settings)
 from .highlight import LOGCAT_RE
 from .util import (ensure_adb_server, find_adb, kill_process_tree, popen_kwargs, run_capture)
 from .widgets import logcat_tag
@@ -54,7 +55,9 @@ class DeviceMixin:
                 serial, state = parts[0], parts[1]
                 model = next((p.split(":", 1)[1] for p in parts[2:] if p.startswith("model:")), "")
                 rows.append(("%s (%s)" % (model.replace("_", " "), serial) if model else serial, serial, state))
+            running = self.find_running_avds(adb) if any(r[1].startswith("emulator-") for r in rows) else {}
             self.call_ui(self.update_device_ui, rows)
+            self.call_ui(self._update_running_avds, running)
         threading.Thread(target=task, daemon=True).start()
 
     def update_device_ui(self, rows):
@@ -62,7 +65,11 @@ class DeviceMixin:
         self.devices = {label: serial for label, serial, state in rows if state == "device"}
         labels = list(self.devices) or [NO_DEVICE]
         self.device_dropdown.configure(values=labels)
-        if self.selected_device.get() not in labels:
+        preferred = getattr(self, "preferred_serial", None)       # e.g. an emulator that just booted
+        if preferred and preferred in self.devices.values():
+            self.selected_device.set(next(l for l, s in self.devices.items() if s == preferred))
+            self.preferred_serial = None
+        elif self.selected_device.get() not in labels:
             self.selected_device.set(labels[0])
         tree = self.device_tree
         tree.delete(*tree.get_children())
@@ -77,6 +84,8 @@ class DeviceMixin:
     def _on_device_selected(self, label=None, restart=True):
         serial = self.get_serial()
         self.logcat_device_label.configure(text=self.selected_device.get() if serial else "no device")
+        if restart and self.active_tool.get("right") == "explorer":
+            self.refresh_explorer()
         for label_, s, state in self.device_rows:
             if self.device_tree.exists(s):
                 self.device_tree.item(s, tags=("selected_dev" if s == serial else ("" if state == "device" else "bad"),))
@@ -120,20 +129,85 @@ class DeviceMixin:
             m = LOGCAT_RE.match(line)
             if m and "VDIWEF".index(m.group(1)) < self._logcat_min:
                 return False
+        if self._logcat_rx is not None:
+            return bool(self._logcat_rx.search(line))
         return not self._logcat_text or self._logcat_text in line.lower()
 
     def _on_logcat_filter(self):
         self._logcat_min = LOGCAT_LEVELS.index(self.logcat_level.get())
-        self._logcat_text = self.logcat_filter.get().strip().lower()
+        text = self.logcat_filter.get().strip()
+        self._logcat_text, self._logcat_rx = text.lower(), None
+        self.logcat_filter.configure(border_color=SURFACE_ELEVATED)
+        if self.logcat_regex.get() and text:
+            try:
+                self._logcat_rx = re.compile(text, re.IGNORECASE)
+            except re.error:
+                self.logcat_filter.configure(border_color=DANGER)     # bad regex: show everything until fixed
+                self._logcat_text = ""
+        self._refill_logcat()
+
+    def _refill_logcat(self):
         console = self.consoles["logcat"]
         console.clear()       # re-filter what we already have, like Android Studio
         console.append([(l, self.logcat_line_tag(l)) for l in self.logcat_buffer if self._logcat_pass(l)])
 
+    def toggle_logcat_regex(self):
+        self.logcat_regex.set(not self.logcat_regex.get())
+        self.logcat_regex_btn.configure(fg_color=PRIMARY_COLOR if self.logcat_regex.get() else SURFACE_ELEVATED,
+                                        text_color=ON_ACCENT if self.logcat_regex.get() else TEXT_PRIMARY)
+        self._on_logcat_filter()
+
+    def toggle_logcat_pause(self):
+        self.logcat_paused = not self.logcat_paused
+        if self.logcat_paused:
+            self.logcat_paused_count = 0
+            self.logcat_pause_btn.configure(text="\u25b6 Resume")
+        else:
+            self.logcat_pause_btn.configure(text="\u23f8 Pause")
+            self._refill_logcat()
+
+    def save_logcat(self, path=None):
+        lines = [l for l in self.logcat_buffer if self._logcat_pass(l)]
+        if not lines:
+            self.notify("Nothing to save.", "t_warn")
+            return
+        path = path or filedialog.asksaveasfilename(
+            parent=self, defaultextension=".txt", initialfile="logcat_%s.txt" % time.strftime("%Y%m%d_%H%M%S"),
+            filetypes=[("Text", "*.txt"), ("All files", "*")])
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                f.write("\n".join(lines) + "\n")
+        except OSError as e:
+            self.notify("Could not save: %s" % e, "t_error")
+            return
+        self.notify("Saved %d Logcat lines to %s" % (len(lines), os.path.basename(path)), "t_ok")
+
+    def logcat_target(self):
+        """None for all apps, else the package whose logs to show."""
+        choice = self.logcat_package_var.get()
+        if choice == "All apps":
+            return None
+        if choice == "My app":
+            return self.get_application_id()
+        return choice
+
     def _on_logcat_apponly(self):
-        self.settings["logcat_app_only"] = bool(self.logcat_apponly.get())
+        choice = self.logcat_package_var.get()
+        self.logcat_apponly.set(choice == "My app")
+        self.settings["logcat_app_only"] = choice == "My app"
+        self.settings["logcat_package"] = choice
         save_settings(self.settings)
         if self.logcat_on:
             self.restart_logcat()
+
+    def _set_logcat_packages(self, packages):
+        current = self.logcat_package_var.get()
+        values = ["My app", "All apps"] + sorted(p for p in packages if p)
+        if current not in values:
+            values.append(current)
+        self.logcat_app_menu.configure(values=values)
 
     def clear_logcat(self):
         self.logcat_buffer.clear()
@@ -194,7 +268,8 @@ class DeviceMixin:
         gen = self._logcat_gen
         if self.active_tool["bottom"] != "logcat":
             self.show_tool("logcat")
-        app_only = bool(self.logcat_apponly.get())
+        target_choice = self.logcat_package_var.get()
+        target = self.logcat_target()
         self.btn_logcat.configure(text="■ Stop", fg_color=DANGER, hover_color=DANGER_HOVER, text_color=ON_ACCENT)
 
         def info(text, tag=None):
@@ -205,16 +280,18 @@ class DeviceMixin:
             # -T 200: start from the last 200 lines (keeps a recent crash visible) without
             # wiping the device's log buffer like 'logcat -c' does.
             args = [adb, "-s", serial, "logcat", "-v", "threadtime", "-T", "200"]
-            if app_only:
-                app_id = self.get_application_id()
-                pid = ""
-                if app_id:
-                    pid = run_capture([adb, "-s", serial, "shell", "pidof", "-s", app_id], timeout=10)[1].strip()
+            rc, pkgs = run_capture([adb, "-s", serial, "shell", "pm", "list", "packages", "-3"], timeout=15)
+            if rc == 0:
+                self.call_ui(self._set_logcat_packages,
+                             [l.split(":", 1)[1].strip() for l in pkgs.splitlines() if l.startswith("package:")])
+            if target:
+                pid = run_capture([adb, "-s", serial, "shell", "pidof", "-s", target], timeout=10)[1].strip()
                 if pid.isdigit():
                     args.append("--pid=" + pid)
-                    info("showing only %s (pid %s)" % (app_id, pid))
+                    info("showing only %s (pid %s)" % (target, pid))
                 else:
-                    info("app isn't running - showing all logs (Run the app to filter)")
+                    info("%s isn't running - showing all logs (%s)" % (
+                        target, "Run the app to filter" if target_choice == "My app" else "start it on the device"))
             if not self.logcat_on or gen != self._logcat_gen:
                 return
             try:

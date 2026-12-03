@@ -21,18 +21,20 @@ Studio Lite finds them on PATH, in `ANDROID_HOME`, in `local.properties` or in A
 
 | Area | Features |
 |---|---|
-| Editor | Kotlin/Java/XML/Gradle/TOML colours, line numbers, Find (Ctrl+F), auto-closing brackets and quotes, bracket matching, Ctrl+/ comment, Ctrl+D duplicate line, Alt+Shift+Up/Down move line, Ctrl+G go to line, word completion (Ctrl+Space) |
-| Navigation | Go to File (Ctrl+Shift+N, `Name:42` jumps to a line), Find in Files (Ctrl+Shift+F), Android and Project views, session restore (open files, cursors, panels) |
+| Editor | Kotlin/Java/XML/Gradle/TOML colours, line numbers, Find (Ctrl+F), auto-closing brackets and quotes, bracket matching, Ctrl+/ comment, Ctrl+D duplicate line, Alt+Shift+Up/Down move line, Ctrl+G go to line, word completion (Ctrl+Space), live templates (type `logd`, `toast`, `comp`, `prev`, `vm`, `tag`, `fori`... then Tab; missing imports are added), images open as pictures and vector drawables get a live preview |
+| Navigation | Go to Declaration (Ctrl+B or Ctrl+Click, also `R.string.x` / `@drawable/x`), Find Usages (Alt+F7), File Structure (Ctrl+F12), Back / Forward (Ctrl+Alt+Left / Right), Go to File (Ctrl+Shift+N, `Name:42` jumps to a line), Find in Files (Ctrl+Shift+F), Select Opened File (Alt+F1), Android and Project views, session restore. A newly opened project shows its launcher activity |
 | Refactor | Replace in Files (Ctrl+Shift+R) and Rename (Shift+F6, also on the editor's right-click menu): a preview in the Find window where you untick lines (Space or click the box) before replacing. Rename changes whole words with the same case in Kotlin/Java/XML/Gradle files and renames `Foo.kt` when it renames class `Foo`. Files keep their encoding and line endings; open files change in the editor, so Ctrl+Z undoes it |
-| Build | Make (Ctrl+F9), Run (Shift+F10), build variants, Gradle tasks window, clickable compiler errors, "Build failed: N errors" summary |
-| Devices | Device Manager, Wi-Fi pairing, Logcat with level/text filters, crash finder (clickable stack traces), screen mirroring with scrcpy |
+| Build | Make (Ctrl+F9), Run (Shift+F10), build variants, Gradle tasks window, clickable compiler errors, "Build failed: N errors" summary. A failed build shows a one-click fix for the usual problems: missing SDK platform or build tools, licences not accepted, wrong JDK, "needs compileSdk 36", Gradle out of memory, Gradle too old, SDK location, offline mode. Tools > SDK Manager lists and installs SDK packages and picks the Gradle JDK |
+| Devices | Device Manager with an emulator launcher (low-RAM start options, warns when RAM is short), Wi-Fi pairing, screenshot and screen recording, Device Explorer (phone files and your debug app's private files: open, save, upload, delete), screen mirroring with scrcpy |
+| Logcat | Level / text / regex filters, pick my app, all apps or any installed app, pause, save to file, crash finder (clickable stack traces) |
+| Terminal | Alt+F12: run commands in the project folder (adb, gradlew, git...), one at a time |
 | Release | Generate keystore, one-step release signing (`keystore.properties` + `.gitignore` + `build.gradle`), signed AAB/APK in one click, APK/AAB size analyzer |
 | Projects | New Project wizard (Empty Views / Empty Compose Activity, built for real with Gradle in CI), Gradle Config dialog, app icon generator |
 | Dependencies | Tools > Check Dependency Updates: reads `gradle/libs.versions.toml`, `group:name:version` strings in build files and the Gradle wrapper, finds newer stable versions on Google's Maven, Maven Central and the Gradle Plugin Portal, and updates the ticked ones in one click (major updates start unticked) |
-| Look | Settings > Appearance: Dark or Light theme and UI scale 90-200% for HiDPI laptop screens (bigger tabs, tree, menus and editor text). Narrow windows fold the menus into a ☰ button |
+| Look | Settings > Appearance: Dark or Light theme and UI scale 90-200% for HiDPI laptop screens (bigger tabs, tree, menus, buttons and editor text). Both apply as soon as you press OK, no restart. Narrow windows fold the menus into a ☰ button |
 | Updates | Once a day Studio Lite checks GitHub Releases and says when a new version is out (status bar: Download / Skip this version). Help > Check for Updates checks now; Settings turns it off |
 | Low RAM | RAM meter (system + Gradle + Kotlin daemon; click to free memory), Low-RAM Gradle settings, max 12 open tabs |
-| Git | Coloured file status, branch in the status bar, Commit (Ctrl+K), Pull (Ctrl+T), Push (Ctrl+Shift+K), history |
+| Git | Coloured file status, change markers in the editor margin (click one for the diff), side-by-side diff (also from the commit dialog), branch switch / create from the status bar, Commit (Ctrl+K), Pull (Ctrl+T), Push (Ctrl+Shift+K), history |
 | Optional | Kotlin language server (Settings, off by default, ~1 GB RAM): red error underlines + smarter completion. Install [kotlin-lsp](https://github.com/Kotlin/kotlin-lsp); command `kotlin-lsp --stdio` |
 
 Screen mirroring needs [scrcpy](https://github.com/Genymobile/scrcpy/releases). Unzip it anywhere; Studio Lite asks
@@ -81,12 +83,19 @@ so no phone or SDK is needed. On Linux run them under a display (for example `xv
 | `build.py` | Gradle builds, Run/Stop, keystore, icons |
 | `devices.py` | adb, Device Manager, Logcat, crash finder, scrcpy |
 | `search.py` | Go to File, Find in Files, Replace in Files, Rename |
+| `navigation.py` | Go to Declaration, Find Usages, File Structure, Back / Forward |
+| `buildfix.py`, `sdk.py` | Build-error fixes, SDK Manager, Gradle JDK |
+| `emulator.py` | Emulator launcher |
+| `device_tools.py` | Screenshot, screen recording, Device Explorer, Terminal |
+| `templates.py` | Live templates |
+| `images.py` | Image tabs and the vector drawable preview |
 | `deps.py` | Dependency update checker |
 | `updates.py` | Update notifier (GitHub Releases) |
 | `signing.py` | Release signing, build variants, signed AAB/APK |
 | `apk_analyzer.py` | APK/AAB size breakdown |
 | `wizard.py` | New Project templates |
-| `git_tools.py` | Git status, commit, pull, push |
+| `git_tools.py` | Git status, commit, pull, push, change markers, diff, branches |
 | `ram.py` | RAM meter |
 | `lsp.py` | Optional language server client |
+| `appearance.py` | UI scale and Dark/Light theme (live switching) |
 | `widgets.py`, `config.py`, `util.py` | Shared widgets, settings/colours, file and process helpers |

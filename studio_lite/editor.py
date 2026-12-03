@@ -8,11 +8,12 @@ from tkinter import messagebox
 
 import customtkinter as ctk
 
-from .config import (BG_COLOR, BUTTON_HOVER, DANGER, DANGER_HOVER, ERROR_TEXT, IS_MAC, MAX_HIGHLIGHT_CHARS,
-                     MAX_SEARCH_MARKS, SCROLL_THUMB, SCROLL_THUMB_HOVER, SURFACE_COLOR, SURFACE_ELEVATED,
-                     TEXT_PRIMARY, TEXT_SECONDARY, THEMES)
+from .config import (BG_COLOR, BUTTON_HOVER, DANGER, DANGER_HOVER, ERROR_TEXT, GIT_COLORS, IS_MAC,
+                     MAX_HIGHLIGHT_CHARS, MAX_SEARCH_MARKS, SCROLL_THUMB, SCROLL_THUMB_HOVER, SURFACE_COLOR,
+                     SURFACE_ELEVATED, TEXT_PRIMARY, TEXT_SECONDARY, THEMES)
 from .editing import CompletionPopup, EditingMixin
 from .highlight import HIGHLIGHT_TAGS, LANGS, NL_RE, WORD_RE
+from . import images, templates
 from .util import (read_text_file, write_text_file)
 
 
@@ -22,6 +23,7 @@ class CodeEditorTab(EditingMixin, tk.Frame):
         self.ide = ide
         self.path = path
         self.encoding = encoding
+        self.change_marks = {}      # line -> 'add' / 'mod' / 'del' (Git)
         self.newline = newline
         self.lang = LANGS.get(os.path.splitext(path)[1].lower())
         self.mtime = self.disk_mtime()
@@ -56,6 +58,12 @@ class CodeEditorTab(EditingMixin, tk.Frame):
         self.text.edit_reset()
         self.text.edit_modified(False)
         self.text.mark_set("insert", "1.0")
+
+        self.preview = None
+        if images.is_vector_file(path, text):        # vector drawable: live preview on the right
+            self.preview = images.VectorPreview(self)
+            self.preview.grid(row=0, column=3, rowspan=3, sticky="ns")
+            self.after(100, self.preview.render)
 
         self.apply_settings()
         self._bind_keys()
@@ -105,11 +113,13 @@ class CodeEditorTab(EditingMixin, tk.Frame):
         t.bind("<Control-f>", self.show_search)
         t.bind("<Escape>", self._on_escape)
         t.bind("<Button-2>" if IS_MAC else "<Button-3>", self._context_menu)
+        t.bind("<Command-Button-1>" if IS_MAC else "<Control-Button-1>", self.ide.goto_definition)   # Ctrl+Click
         # IDE-wide shortcuts must win over Tk's built-in Text bindings
         # (e.g. Ctrl+O would otherwise also insert a newline).
         for seq, fn in self.ide.shortcuts:
             t.bind(seq, lambda e, f=fn: (f(), "break")[1])
         self._bind_editing_keys()
+        self.gutter.bind("<Button-1>", self._gutter_click)
         for w in (self.gutter,):
             w.bind("<MouseWheel>", self._gutter_wheel)
             w.bind("<Button-4>", self._gutter_wheel)
@@ -127,6 +137,8 @@ class CodeEditorTab(EditingMixin, tk.Frame):
         menu.add_command(label="Copy", accelerator="Ctrl+C", command=lambda: t.event_generate("<<Copy>>"))
         menu.add_command(label="Paste", accelerator="Ctrl+V", command=lambda: t.event_generate("<<Paste>>"))
         menu.add_separator()
+        menu.add_command(label="Go to Declaration", accelerator="Ctrl+B", command=self.ide.goto_definition)
+        menu.add_command(label="Find Usages", accelerator="Alt+F7", command=lambda: self.ide.find_usages())
         menu.add_command(label="Rename...", accelerator="Shift+F6", command=self.ide.rename_symbol)
         menu.add_command(label="Find in Files...", accelerator="Ctrl+Shift+F", command=self.ide.find_in_files)
         menu.add_command(label="Replace in Files...", accelerator="Ctrl+Shift+R", command=self.ide.replace_in_files)
@@ -171,6 +183,8 @@ class CodeEditorTab(EditingMixin, tk.Frame):
             self.hsb.grid_remove()
         self._update_cursor()
         self.redraw_gutter_soon()
+        if getattr(self, "preview", None) is not None:
+            self.preview.schedule(50)
 
     # ----- state -----
     def disk_mtime(self):
@@ -200,6 +214,10 @@ class CodeEditorTab(EditingMixin, tk.Frame):
         lsp = getattr(self.ide, "lsp", None)
         if lsp is not None and lsp.handles(self):
             lsp.schedule_change(self)
+        if getattr(self.ide, "git_root", None) and event is not None:
+            self.ide.schedule_change_marks(self)
+        if self.preview is not None:
+            self.preview.schedule()
 
     def _on_escape(self, event=None):
         if self.completion.visible():
@@ -284,6 +302,9 @@ class CodeEditorTab(EditingMixin, tk.Frame):
         if int(c.cget("width")) != width:
             c.configure(width=width)
         current = int(t.index("insert").split(".")[0])
+        marks = self.change_marks
+        bar = max(3, self.ide.px(3))
+        colors = {"add": GIT_COLORS["git_a"], "mod": GIT_COLORS["git_m"], "del": GIT_COLORS["git_d"]}
         offset = t.winfo_rooty() - c.winfo_rooty()
         first = int(t.index("@0,0").split(".")[0])
         last = int(t.index("@0,%d" % t.winfo_height()).split(".")[0])
@@ -293,6 +314,29 @@ class CodeEditorTab(EditingMixin, tk.Frame):
             if info:
                 c.create_text(width - 8, info[1] + offset, anchor="ne", text=str(ln), font=font,
                               fill=th["gutter_cur"] if ln == current else th["gutter_fg"])
+                mark = marks.get(ln)
+                if mark in ("add", "mod"):            # Git: changed since the last commit
+                    y = info[1] + offset
+                    c.create_rectangle(1, y, bar, y + info[3], fill=colors[mark], outline="", tags=("mark",))
+                elif mark == "del":
+                    y = info[1] + offset + (info[3] if ln > 1 else 0)
+                    c.create_polygon(1, y - bar, bar + 3, y, 1, y + bar, fill=colors["del"], outline="",
+                                     tags=("mark",))
+
+    def set_change_marks(self, marks):
+        self.change_marks = marks
+        self.redraw_gutter_soon()
+
+    def _gutter_click(self, event):
+        """Click on a change marker: show what changed (diff with the last commit)."""
+        if event.x > self.ide.px(8) or not self.change_marks:
+            return None
+        ln = int(self.text.index("@0,%d" % max(event.y - (self.text.winfo_rooty() - self.gutter.winfo_rooty()), 0))
+                 .split(".")[0])
+        if any(self.change_marks.get(n) for n in (ln, ln + 1)):
+            self.ide.show_diff(self.path, ln)
+            return "break"
+        return None
 
     def _gutter_wheel(self, event):
         if getattr(event, "num", None) == 4:
@@ -356,6 +400,8 @@ class CodeEditorTab(EditingMixin, tk.Frame):
     def _on_tab(self, event=None):
         if self.completion.accept():
             return "break"
+        if self.expand_template():
+            return "break"
         t, n = self.text, self.ide.settings["tab_size"]
         lines = self._selected_lines()
         t.edit_separator()
@@ -370,6 +416,44 @@ class CodeEditorTab(EditingMixin, tk.Frame):
         t.edit_separator()
         self.changed()
         return "break"
+
+    def expand_template(self):
+        """Tab after an abbreviation like logd / toast / comp: insert the live template. True if it did."""
+        t = self.text
+        if t.tag_ranges("sel"):
+            return False
+        before = t.get("insert linestart", "insert")
+        m = re.search(r"(?<![\w.$])([a-z]+)$", before)
+        if not m:
+            return False
+        line_text = t.get("insert linestart", "insert lineend")
+        indent = re.match(r"[ \t]*", line_text).group(0)
+        result = templates.expand(self.path, m.group(1), indent)
+        if not result:
+            return False
+        body, cursor, imports = result
+        t.configure(autoseparators=False)
+        t.edit_separator()
+        start = "insert -%dc" % len(m.group(1))
+        t.mark_set("tpl_start", start)
+        t.mark_gravity("tpl_start", "left")
+        t.delete(start, "insert")
+        t.insert("tpl_start", body)
+        content = t.get("1.0", "end-1c")
+        new_imports = templates.missing_imports(content, imports, java=self.path.lower().endswith(".java"))
+        if new_imports:
+            after = templates.import_insert_line(content)
+            block = "\n".join(new_imports) + "\n"
+            if after and not any(l.strip().startswith("import ") for l in content.split("\n")[:after]):
+                block = "\n" + block                      # blank line after 'package ...'
+            t.insert("%d.0" % (after + 1), block)
+        t.mark_set("insert", "tpl_start + %dc" % cursor)
+        t.mark_unset("tpl_start")
+        t.edit_separator()
+        t.configure(autoseparators=True)
+        t.see("insert")
+        self.changed(0)
+        return True
 
     def _on_shift_tab(self, event=None):
         t, n = self.text, self.ide.settings["tab_size"]
@@ -538,6 +622,8 @@ class CodeEditorTab(EditingMixin, tk.Frame):
             lsp.did_save(self)
         if hasattr(self.ide, "refresh_git_soon"):
             self.ide.refresh_git_soon()
+        if hasattr(self.ide, "index_file"):
+            self.ide.index_file(self.path, content)
         self.ide.notify("Saved %s" % os.path.basename(self.path))
         return True
 
