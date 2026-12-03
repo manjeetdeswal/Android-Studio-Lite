@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version number, e.g. 2.0.0 (the release tag becomes v2.0.0)"
+        description: "Version number, e.g. 1.0.0 (the release tag becomes v1.0.0)"
         required: true
-        default: "2.0.0"
+        default: "1.0.0"
       prerelease:
         description: "Mark as pre-release"
         type: boolean

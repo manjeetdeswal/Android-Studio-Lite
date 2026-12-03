@@ -45,9 +45,9 @@ Share the whole `dist/StudioLite` folder (zip it), or `dist/StudioLite.app` on m
 
 ## Publish a release (GitHub Actions)
 
-On GitHub: **Actions** > **Build and Release** > **Run workflow**, type a version (e.g. `2.0.0`) and run.
+On GitHub: **Actions** > **Build and Release** > **Run workflow**, type a version (e.g. `1.0.0`) and run.
 It runs the tests on Windows and Linux, builds Windows x64, Linux x64, macOS Apple Silicon and macOS Intel,
-checks each build starts, and publishes them as release `v2.0.0` with download instructions.
+checks each build starts, and publishes them as release `v1.0.0` with download instructions.
 The builds are not code-signed, so Windows SmartScreen and macOS Gatekeeper show a warning the first time.
 
 ## Tests
