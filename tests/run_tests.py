@@ -321,9 +321,11 @@ check("gradle panel has no tool buttons", not [w for w in app.tool_windows["grad
 tab2 = app.current_tab(); tab2.text.insert("end", "\n")
 app.btn_save.invoke()
 check("Save button saves", not tab2.is_modified())
-app.tools_menu.post(app.btn_tools.winfo_rootx(), app.btn_tools.winfo_rooty() + app.btn_tools.winfo_height())
-shot("08_tools_dropdown")
-app.tools_menu.unpost()
+if sys.platform.startswith("linux"):
+    # Only on Linux: on Windows/macOS an open popup menu blocks until someone clicks, which would hang CI.
+    app.tools_menu.post(app.btn_tools.winfo_rootx(), app.btn_tools.winfo_rooty() + app.btn_tools.winfo_height())
+    shot("08_tools_dropdown")
+    app.tools_menu.unpost()
 
 # ---- Config dialog ----
 app.btn_config.invoke()

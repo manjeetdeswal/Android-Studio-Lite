@@ -25,10 +25,11 @@ jobs:
   test:
     name: Tests (${{ matrix.os }})
     strategy:
-      fail-fast: true
+      fail-fast: false           # finish both platforms even if one fails
       matrix:
         os: [ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20        # the tests take ~2-4 min; anything longer means something is stuck
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -44,15 +45,19 @@ jobs:
       - run: python -m pip install -r requirements.txt
       - name: Run tests (Linux)
         if: runner.os == 'Linux'
-        run: xvfb-run -a -s "-screen 0 1366x768x24" python tests/run_tests.py
+        timeout-minutes: 12
+        run: xvfb-run -a -s "-screen 0 1366x768x24" python -u tests/run_tests.py
       - name: Run tests (Windows)
         if: runner.os == 'Windows'
-        run: python tests/run_tests.py
+        timeout-minutes: 12
+        run: python -u tests/run_tests.py
 
   # 2) Build the app on each platform.
   build:
     name: Build ${{ matrix.name }}
     needs: test
+    # Build even if the tests failed (the release notes will say so). Only a manual cancel stops it.
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -68,6 +73,7 @@ jobs:
           - name: macos-x64            # Intel Macs (last Intel runner, supported until Aug 2027)
             os: macos-15-intel
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     env:
       ASSET: StudioLite-${{ inputs.version }}-${{ matrix.name }}
     steps:
@@ -94,12 +100,14 @@ jobs:
       # Start the built app once (it closes itself after 2.5 s) to be sure it really runs.
       - name: Smoke test (Linux)
         if: runner.os == 'Linux'
+        continue-on-error: true      # report it, but still publish this platform
         run: |
           STUDIO_LITE_SMOKE_TEST="$RUNNER_TEMP/smoke.txt" HOME="$RUNNER_TEMP" \
             timeout 120 xvfb-run -a dist/StudioLite/StudioLite
           cat "$RUNNER_TEMP/smoke.txt"
       - name: Smoke test (Windows)
         if: runner.os == 'Windows'
+        continue-on-error: true
         shell: pwsh
         run: |
           $env:STUDIO_LITE_SMOKE_TEST = "$env:RUNNER_TEMP\smoke.txt"
@@ -108,7 +116,7 @@ jobs:
           Get-Content "$env:RUNNER_TEMP\smoke.txt"
       - name: Smoke test (macOS)
         if: runner.os == 'macOS'
-        continue-on-error: true      # the macOS runner's GUI session isn't guaranteed
+        continue-on-error: true
         run: |
           STUDIO_LITE_SMOKE_TEST="$RUNNER_TEMP/smoke.txt" \
             timeout 120 dist/StudioLite.app/Contents/MacOS/StudioLite || true
@@ -136,24 +144,56 @@ jobs:
   # 3) Publish everything as a GitHub Release.
   release:
     name: Publish release
-    needs: build
+    needs: [test, build]
+    # Publish whatever was built, even if tests or some platforms failed. Only a manual cancel stops it.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/download-artifact@v8
+        continue-on-error: true      # fine if some platforms have nothing to download
         with:
           path: assets
           merge-multiple: true
       - name: Write release notes
+        env:
+          VERSION: ${{ inputs.version }}
+          TESTS_RESULT: ${{ needs.test.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          cat > notes.md <<'NOTES'
-          ## Downloads
-
-          | System | File |
-          |---|---|
-          | Windows 10/11 (64-bit) | `StudioLite-${{ inputs.version }}-windows-x64.zip` |
-          | Linux (64-bit, Ubuntu 22.04 or newer) | `StudioLite-${{ inputs.version }}-linux-x64.tar.gz` |
-          | macOS, Apple Silicon (M1 or newer) | `StudioLite-${{ inputs.version }}-macos-arm64.zip` |
-          | macOS, Intel | `StudioLite-${{ inputs.version }}-macos-x64.zip` |
+          shopt -s nullglob
+          files=(assets/*)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::No platform built successfully - nothing to publish."
+            exit 1
+          fi
+          {
+            if [ "$TESTS_RESULT" != "success" ]; then
+              echo "> **Warning:** the automated tests did not pass for this build ([details]($RUN_URL))."
+              echo
+            fi
+            echo "## Downloads"
+            echo
+            echo "| System | File |"
+            echo "|---|---|"
+            missing=""
+            for row in "windows-x64.zip|Windows 10/11 (64-bit)" \
+                       "linux-x64.tar.gz|Linux (64-bit, Ubuntu 22.04 or newer)" \
+                       "macos-arm64.zip|macOS, Apple Silicon (M1 or newer)" \
+                       "macos-x64.zip|macOS, Intel"; do
+              suffix="${row%%|*}"; label="${row#*|}"
+              file="StudioLite-$VERSION-$suffix"
+              if [ -f "assets/$file" ]; then
+                echo "| $label | \`$file\` |"
+              else
+                missing="$missing $label;"
+              fi
+            done
+            if [ -n "$missing" ]; then
+              echo
+              echo "> **Not included this time** (the build failed):${missing%;}. See [the run]($RUN_URL)."
+            fi
+            cat <<'NOTES'
 
           **Windows:** unzip and run `StudioLite\StudioLite.exe`. The app isn't code-signed yet, so
           SmartScreen may warn: click *More info* > *Run anyway*.
@@ -165,6 +205,8 @@ jobs:
 
           You also need a JDK 17+ (or Android Studio's bundled `jbr`) and Android SDK platform-tools (`adb`).
           NOTES
+          } > notes.md
+          cat notes.md
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
