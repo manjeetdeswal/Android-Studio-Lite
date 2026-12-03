@@ -13,6 +13,10 @@ on:
         description: "Mark as pre-release"
         type: boolean
         default: false
+      replace:
+        description: "Replace an existing release with the same version (deletes it and its tag first)"
+        type: boolean
+        default: true
 
 permissions:
   contents: write          # needed to create the release
@@ -220,11 +224,36 @@ jobs:
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: v${{ inputs.version }}
+          VERSION: ${{ inputs.version }}
+          REPLACE: ${{ inputs.replace }}
         run: |
-          gh release create "v${{ inputs.version }}" assets/* \
-            --repo "${{ github.repository }}" \
-            --target "${{ github.sha }}" \
-            --title "Studio Lite ${{ inputs.version }}" \
-            --notes-file notes.md \
-            --generate-notes \
-            ${{ inputs.prerelease && '--prerelease' || '' }}
+          if gh release view "$TAG" --repo "$REPO" > /dev/null 2>&1; then
+            if [ "$REPLACE" != "true" ]; then
+              echo "::error::Release $TAG already exists. Run again with 'Replace an existing release' ticked, or use a new version number."
+              exit 1
+            fi
+            echo "Release $TAG exists: deleting it (and its tag) to publish this build instead"
+            gh release delete "$TAG" --repo "$REPO" --yes --cleanup-tag
+          elif gh api "repos/$REPO/git/refs/tags/$TAG" > /dev/null 2>&1; then
+            if [ "$REPLACE" != "true" ]; then
+              echo "::error::Tag $TAG already exists. Run again with 'Replace an existing release' ticked, or use a new version number."
+              exit 1
+            fi
+            echo "Tag $TAG exists without a release: deleting it"
+            gh api -X DELETE "repos/$REPO/git/refs/tags/$TAG"
+          fi
+          # the tag is re-created at the commit this run built
+          for attempt in 1 2 3; do
+            gh release create "$TAG" assets/* \
+              --repo "$REPO" \
+              --target "${{ github.sha }}" \
+              --title "Studio Lite $VERSION" \
+              --notes-file notes.md \
+              --generate-notes \
+              ${{ inputs.prerelease && '--prerelease' || '' }} && exit 0
+            echo "gh release create failed (attempt $attempt) - the old tag may still be going away; retrying"
+            sleep 10
+          done
+          exit 1

@@ -380,9 +380,11 @@ class GitChangesMixin:
             return cache[key]
         if not self.git_root:
             return None
-        rel = os.path.relpath(path, self.git_root).replace(os.sep, "/")
+        # "HEAD:./name" from the file's own folder: no root-relative path needed (on Windows the same folder can
+        # be spelled two ways, e.g. C:\Users\RUNNER~1 and C:\Users\runneradmin, which breaks relpath)
         try:
-            r = subprocess.run(["git", "-C", self.git_root, "show", "HEAD:" + rel], timeout=20, env=git_env(),
+            r = subprocess.run(["git", "-C", os.path.dirname(os.path.abspath(path)), "show",
+                                "HEAD:./" + os.path.basename(path)], timeout=20, env=git_env(),
                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                **({"creationflags": 0x08000000} if os.name == "nt" else {}))
             text = r.stdout.decode("utf-8", errors="replace").replace("\r\n", "\n") if r.returncode == 0 else None

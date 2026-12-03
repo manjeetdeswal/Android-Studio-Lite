@@ -1436,6 +1436,21 @@ for key in [k for k in app.tabs if os.sep + "nav" + os.sep in k or "notes.txt" i
 fixture.rmtree(NDIR)
 app.rebuild_file_index()
 
+# ---- Tk objects freed by background threads are finalized on the UI thread ----
+from studio_lite import tksafe  # noqa: E402
+import threading as _th  # noqa: E402
+import tkinter.font as _tkf  # noqa: E402
+_holder = [_tkf.Font(app, family="TkDefaultFont", size=9), tk_var := ctk.StringVar(app, value="x")]
+_fname = str(_holder[0])
+del tk_var
+_t = _th.Thread(target=lambda: _holder.clear())          # the last references die in a worker thread
+_t.start(); _t.join()
+check("Tk cleanup from a worker thread is queued, not run there", tksafe.pending_count() >= 2
+      and _fname in app.tk.splitlist(app.tk.call("font", "names")), tksafe.pending_count())
+pump(0.3)
+check("and done on the UI thread", tksafe.pending_count() == 0
+      and _fname not in app.tk.splitlist(app.tk.call("font", "names")))
+
 # ---- dependency update checker ----
 from studio_lite import deps, wizard, updates  # noqa: E402
 check("version order", deps.version_key("1.10.0") > deps.version_key("1.9.2")

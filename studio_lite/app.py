@@ -18,7 +18,7 @@ from .config import (APP_NAME, CONSOLE_COLORS, IS_WIN, MAX_TABS, MAX_TERMINAL_LI
 from .util import (STACK_FRAME_RE, FileLoadError, classify_line, fmt_cmd, kill_process_tree, norm_path,
                    parse_build_link, popen_kwargs, read_text_file)
 from .editor import CodeEditorTab
-from . import images
+from . import images, tksafe
 from .layout import LayoutMixin
 from .project import ProjectMixin
 from .build import BuildMixin
@@ -39,6 +39,8 @@ from .git_tools import GitChangesMixin
 from .device_tools import DeviceToolsMixin
 from .deps import DepsMixin
 from .updates import UpdateMixin
+
+tksafe.install()      # before any Tk object exists: background threads must never finalize Tk objects
 
 
 #
@@ -213,6 +215,7 @@ class LiteIDE(AppearanceMixin, LayoutMixin, ProjectMixin, BuildMixin, DeviceMixi
     # output queue
     # ======================================================================
     def _drain_queue(self):
+        tksafe.flush()          # Tk objects freed by background threads are finalized here, on the UI thread
         build_lines, logcat_lines, calls = [], [], []
         try:
             for _ in range(3000):
