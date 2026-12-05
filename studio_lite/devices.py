@@ -162,7 +162,7 @@ class DeviceMixin:
             self.logcat_paused_count = 0
             self.logcat_pause_btn.configure(text="\u25b6 Resume")
         else:
-            self.logcat_pause_btn.configure(text="\u23f8 Pause")
+            self.logcat_pause_btn.configure(text="\u2016 Pause")
             self._refill_logcat()
 
     def save_logcat(self, path=None):

@@ -616,7 +616,7 @@ class LayoutMixin:
         self._icon_btn(header, "Clear", self.clear_logcat, "Clear Logcat", font_size=9).pack(side="right", padx=2)
         self._icon_btn(header, "Save...", self.save_logcat, "Save the shown lines to a file", font_size=9).pack(
             side="right", padx=2)
-        self.logcat_pause_btn = self._icon_btn(header, "\u23f8 Pause", self.toggle_logcat_pause,
+        self.logcat_pause_btn = self._icon_btn(header, "\u2016 Pause", self.toggle_logcat_pause,
                                                "Pause the view (lines are still collected)", font_size=9)
         self.logcat_pause_btn.pack(side="right", padx=2)
         self.crash_label = tk.Label(header, text="", bg=SURFACE_COLOR, fg=CONSOLE_COLORS["t_error"],
@@ -740,10 +740,10 @@ class LayoutMixin:
         media = tk.Frame(bottom, bg=SURFACE_COLOR)
         media.pack(fill="x", pady=2)
         media.grid_columnconfigure((0, 1), weight=1, uniform="m")
-        ctk.CTkButton(media, text="📷 Screenshot", height=28, corner_radius=4, fg_color=SURFACE_ELEVATED,
+        ctk.CTkButton(media, text="Screenshot", height=28, corner_radius=4, fg_color=SURFACE_ELEVATED,
                       hover_color=BUTTON_HOVER, font=self.cf(10), command=self.take_screenshot,
                       text_color=TEXT_PRIMARY).grid(row=0, column=0, sticky="ew", padx=(0, 2))
-        self.btn_record = ctk.CTkButton(media, text="\u23fa Record", height=28, corner_radius=4,
+        self.btn_record = ctk.CTkButton(media, text="\u25cf Record", height=28, corner_radius=4,
                                         fg_color=SURFACE_ELEVATED, hover_color=BUTTON_HOVER, font=self.cf(10),
                                         command=self.toggle_recording, text_color=TEXT_PRIMARY)
         self.btn_record.grid(row=0, column=1, sticky="ew", padx=(2, 0))

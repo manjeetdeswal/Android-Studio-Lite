@@ -60,6 +60,7 @@ ide = types.SimpleNamespace(LiteIDE=app_mod.LiteIDE, PRIMARY_COLOR=config.PRIMAR
 assert config.SETTINGS_FILE.startswith(F["home"]), "settings must be isolated"
 
 results = []
+faulthandler.enable()          # a crash in Tk / X prints the Python stack of every thread instead of nothing
 # Hang watchdog: if no check finishes for 3 minutes, print where every thread is and stop (CI would
 # otherwise sit silent until the job timeout).
 faulthandler.dump_traceback_later(180, exit=True)
@@ -1441,6 +1442,21 @@ for key in [k for k in app.tabs if os.sep + "nav" + os.sep in k or "notes.txt" i
     app.close_tab(key)
 fixture.rmtree(NDIR)
 app.rebuild_file_index()
+
+# ---- no emoji in the UI: libXft 2.3.4 (Ubuntu 22.04, Mint 21...) crashes drawing colour-emoji fonts ----
+import glob as _glob  # noqa: E402
+
+
+def _emoji_chars(text):
+    found = set(c for c in text if ord(c) >= 0x1F000 or 0x23E9 <= ord(c) <= 0x23FA or 0x2B50 <= ord(c) <= 0x2B55)
+    for m in re.finditer(r"\\U([0-9a-fA-F]{8})|\\u(23[eE][9a-fA-F]|23[fF][0-9aA]|2[bB]5[0-5])", text):
+        found.add(chr(int(m.group(1) or m.group(2), 16)))
+    return found
+
+
+emoji = {os.path.basename(p): sorted(_emoji_chars(open(p, encoding="utf-8").read()))
+         for p in _glob.glob(os.path.join(HERE, "..", "studio_lite", "*.py"))}
+check("no emoji-only characters in the UI", not any(emoji.values()), {k: v for k, v in emoji.items() if v})
 
 # ---- Tk objects freed by background threads are finalized on the UI thread ----
 from studio_lite import tksafe  # noqa: E402

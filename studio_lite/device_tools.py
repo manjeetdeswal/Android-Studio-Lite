@@ -211,7 +211,7 @@ class DeviceToolsMixin:
     def _set_record_button(self, on):
         btn = getattr(self, "btn_record", None)
         if btn is not None and btn.winfo_exists():
-            btn.configure(text="■ Stop Recording" if on else "⏺ Record")
+            btn.configure(text="■ Stop Recording" if on else "\u25cf Record")
 
     # ----- Device Explorer -----
     def _build_explorer_window(self):

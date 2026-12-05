@@ -117,7 +117,7 @@ class BuildFixMixin:
             return
         p = problems[0]
         bar = self._build_fix_bar()
-        self.fix_label.configure(text="\U0001f527 " + p["message"] + (
+        self.fix_label.configure(text="\u26a0 " + p["message"] + (
             "  (+%d more)" % (len(problems) - 1) if len(problems) > 1 else ""))
         for w in self.fix_buttons.winfo_children():
             w.destroy()
