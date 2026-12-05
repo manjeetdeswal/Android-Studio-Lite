@@ -46,6 +46,12 @@ os.environ.update(STUDIO_LITE_GOOGLE_MAVEN=WEB_URL + "/google", STUDIO_LITE_MAVE
 
 from tkinter import filedialog, messagebox  # noqa: E402
 import customtkinter as ctk  # noqa: E402
+
+# On Linux CustomTkinter draws rounded corners with a font, re-opened at each new size. On GitHub's runners
+# (a fresh home folder and a very large font set) that font lookup can stall Tk for minutes when the UI scale
+# changes. The tests don't need font-drawn corners, so use CustomTkinter's font-free polygon drawing there.
+if sys.platform.startswith("linux"):
+    ctk.DrawEngine.preferred_drawing_method = "polygon_shapes"
 from studio_lite import app as app_mod, config, util  # noqa: E402
 
 ide = types.SimpleNamespace(LiteIDE=app_mod.LiteIDE, PRIMARY_COLOR=config.PRIMARY_COLOR,

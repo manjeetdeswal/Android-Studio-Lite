@@ -12,6 +12,12 @@ os.environ["HOME"] = os.environ["USERPROFILE"] = home
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import customtkinter as ctk  # noqa: E402
+
+# On Linux CustomTkinter draws rounded corners with a font, re-opened at each new size. On GitHub's runners
+# (a fresh home folder and a very large font set) that font lookup can stall Tk for minutes when the UI scale
+# changes. The tests don't need font-drawn corners, so use CustomTkinter's font-free polygon drawing there.
+if sys.platform.startswith("linux"):
+    ctk.DrawEngine.preferred_drawing_method = "polygon_shapes"
 from studio_lite import app as app_mod, config  # noqa: E402
 
 ctk.set_appearance_mode(config.UI_THEME.lower())
@@ -48,7 +54,7 @@ def done():
             ImageGrab.grab().save(shot)
         except Exception as e:      # noqa: BLE001
             result["shot_error"] = str(e)
-    except Exception as e:          # noqa: BLE001
+    except Exception:               # noqa: BLE001
         import traceback
         result["error"] = traceback.format_exc()
     print(json.dumps(result), flush=True)
