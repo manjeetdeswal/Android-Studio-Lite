@@ -184,27 +184,16 @@ def read_local_sdk_dir(project):
 
 
 def sdk_dirs(project):
-    dirs = [os.environ.get("ANDROID_HOME"), os.environ.get("ANDROID_SDK_ROOT")]
-    if project:
-        dirs.append(read_local_sdk_dir(project))
-    if IS_WIN:
-        dirs.append(os.path.join(os.environ.get("LOCALAPPDATA", ""), "Android", "Sdk"))
-    elif IS_MAC:
-        dirs.append(os.path.expanduser("~/Library/Android/sdk"))
-    else:
-        dirs.append(os.path.expanduser("~/Android/Sdk"))
-    return [d for d in dirs if d]
+    """Android SDK folders to try, best first: the one set by hand, then every one found automatically."""
+    from . import toolpaths
+    manual = toolpaths.OVERRIDES.get("sdk")
+    dirs = ([manual] if toolpaths.valid("sdk", manual) else []) + toolpaths.sdk_candidates(project)
+    return dirs or [d for d in (os.environ.get("ANDROID_HOME"), os.environ.get("ANDROID_SDK_ROOT")) if d]
 
 
 def find_adb(project):
-    found = shutil.which("adb")
-    if found:
-        return found
-    for d in sdk_dirs(project):
-        p = os.path.join(d, "platform-tools", exe("adb"))
-        if os.path.isfile(p):
-            return p
-    return None
+    from . import toolpaths
+    return toolpaths.resolve("adb", project)
 
 
 def studio_jdk_dirs():
@@ -223,26 +212,23 @@ def studio_jdk_dirs():
 
 
 def find_java_home():
-    """JAVA_HOME to pass to Gradle, or None if JAVA_HOME / PATH java already work."""
+    """JAVA_HOME to pass to Gradle: the JDK set by hand; else None if JAVA_HOME / PATH java already work;
+    else the best JDK found on this computer (Android Studio's, or 17-21)."""
+    from . import toolpaths
+    manual = toolpaths.OVERRIDES.get("jdk")
+    if toolpaths.valid("jdk", manual):
+        return manual
     jh = os.environ.get("JAVA_HOME")
     if jh and os.path.isfile(os.path.join(jh, "bin", exe("java"))):
         return None
     if shutil.which("java"):
         return None
-    for d in studio_jdk_dirs():
-        if os.path.isfile(os.path.join(d, "bin", exe("java"))):
-            return d
-    return None
+    return toolpaths.detect("jdk")
 
 
 def find_keytool():
-    found = shutil.which("keytool")
-    if found:
-        return found
-    for d in [os.environ.get("JAVA_HOME")] + studio_jdk_dirs():
-        if d and os.path.isfile(os.path.join(d, "bin", exe("keytool"))):
-            return os.path.join(d, "bin", exe("keytool"))
-    return None
+    from . import toolpaths
+    return toolpaths.resolve("keytool")
 
 
 def ensure_adb_server(adb):

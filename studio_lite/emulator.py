@@ -2,7 +2,6 @@
 
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 import threading
@@ -14,8 +13,9 @@ import customtkinter as ctk
 
 from .config import (BG_COLOR, BUTTON_HOVER, ERROR_TEXT, IS_WIN, NO_WINDOW, PRIMARY_COLOR, PRIMARY_HOVER,
                      RUN_GREEN, SURFACE_COLOR, SURFACE_ELEVATED, TEXT_PRIMARY, TEXT_SECONDARY)
+from . import toolpaths
 from .ram import memory_snapshot
-from .util import ensure_adb_server, exe, run_capture, sdk_dirs
+from .util import ensure_adb_server, run_capture
 
 RAM_CHOICES = (1536, 2048, 3072, 4096)
 GRAPHICS = {"Automatic": "auto", "Hardware (GPU)": "host", "Software (no GPU)": "swiftshader_indirect"}
@@ -24,11 +24,7 @@ GRADLE_ESTIMATE_MB = 1500         # a Gradle + Kotlin build when none is running
 
 
 def find_emulator(project):
-    for d in sdk_dirs(project):
-        p = os.path.join(d, "emulator", exe("emulator"))
-        if os.path.isfile(p):
-            return p
-    return shutil.which("emulator")
+    return toolpaths.resolve("emulator", project)
 
 
 def avd_home():
@@ -180,7 +176,8 @@ class EmulatorMixin:
         name = name or self._selected_avd()
         emulator = find_emulator(self.project_path)
         if not emulator:
-            self.notify("The Android Emulator isn't installed (Tools > SDK Manager).", "t_warn")
+            self.notify("The Android Emulator wasn't found: install it (Tools > SDK Manager) or choose it in "
+                        "Tools > SDK, JDK & Tool Paths.", "t_warn")
             return
         if not name:
             self.notify("Pick an emulator in Device Manager first.", "t_warn")

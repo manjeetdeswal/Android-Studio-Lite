@@ -2,7 +2,6 @@
 
 import difflib
 import os
-import shutil
 import subprocess
 import threading
 import tkinter as tk
@@ -10,7 +9,7 @@ from tkinter import ttk
 
 import customtkinter as ctk
 
-from . import config
+from . import config, toolpaths
 from .config import (BG_COLOR, BUTTON_HOVER, ERROR_TEXT, GIT_COLORS, PRIMARY_COLOR, PRIMARY_HOVER,
                      SCROLL_THUMB, SURFACE_COLOR, SURFACE_ELEVATED, TEXT_PRIMARY, TEXT_SECONDARY)
 from .util import FileLoadError, norm_path, popen_kwargs, read_text_file
@@ -28,7 +27,7 @@ def git_env():
 def run_git(root, *args, timeout=20):
     kw = popen_kwargs()
     try:
-        r = subprocess.run(["git", "-C", root] + list(args), timeout=timeout, env=git_env(), **kw)
+        r = subprocess.run([toolpaths.git_exe(), "-C", root] + list(args), timeout=timeout, env=git_env(), **kw)
         return r.returncode, r.stdout or ""
     except (OSError, subprocess.SubprocessError) as e:
         return -1, str(e)
@@ -83,7 +82,7 @@ class GitMixin:
 
     def detect_git(self):
         self.git_root, self.git_status, self.git_dirs, self.git_branch = None, {}, set(), ""
-        if self.project_path and shutil.which("git"):
+        if self.project_path and toolpaths.resolve("git"):
             rc, out = run_git(self.project_path, "rev-parse", "--show-toplevel", timeout=8)
             if rc == 0 and out.strip():
                 self.git_root = os.path.normpath(out.strip())
@@ -174,7 +173,7 @@ class GitMixin:
         def job():
             rc = 0
             for args in steps:
-                rc = self._stream(["git", "-C", root] + args, env=env)
+                rc = self._stream([toolpaths.git_exe(), "-C", root] + args, env=env)
                 if rc != 0:
                     break
             if then:
@@ -189,8 +188,9 @@ class GitMixin:
         if self.git_root:
             self.notify("Already a Git repository.")
             return
-        if not shutil.which("git"):
-            self.notify("Git is not installed (git-scm.com).", "t_error")
+        if not toolpaths.resolve("git"):
+            self.notify("Git not found: install it (git-scm.com) or set it in Tools > SDK, JDK & Tool Paths.",
+                        "t_error")
             return
         rc, out = run_git(self.project_path, "init")
         self.log(out.strip() or "git init", "t_ok" if rc == 0 else "t_error")
@@ -383,7 +383,7 @@ class GitChangesMixin:
         # "HEAD:./name" from the file's own folder: no root-relative path needed (on Windows the same folder can
         # be spelled two ways, e.g. C:\Users\RUNNER~1 and C:\Users\runneradmin, which breaks relpath)
         try:
-            r = subprocess.run(["git", "-C", os.path.dirname(os.path.abspath(path)), "show",
+            r = subprocess.run([toolpaths.git_exe(), "-C", os.path.dirname(os.path.abspath(path)), "show",
                                 "HEAD:./" + os.path.basename(path)], timeout=20, env=git_env(),
                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                **({"creationflags": 0x08000000} if os.name == "nt" else {}))

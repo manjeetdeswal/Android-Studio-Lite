@@ -19,6 +19,7 @@ except ImportError:
 from .config import (ERROR_TEXT, IS_MAC, IS_WIN, LOW_RAM_PROPS, PRIMARY_COLOR, PRIMARY_HOVER, SURFACE_COLOR,
                      SURFACE_ELEVATED, TEXT_PRIMARY, TEXT_SECONDARY)
 from .signing import build_type_of
+from . import toolpaths
 from .util import (FileLoadError, ensure_adb_server, is_error_line, find_java_home, find_keytool, kill_process_tree,
     norm_path, run_capture, set_properties)
 
@@ -53,7 +54,11 @@ class BuildMixin:
         elif java_home:
             env["JAVA_HOME"] = java_home
         elif not os.environ.get("JAVA_HOME") and not shutil.which("java"):
-            self.log("Java not found. Install JDK 17+ (or Android Studio) or set JAVA_HOME.", "t_warn")
+            self.log("Java not found. Install JDK 17+ (or Android Studio), or choose a JDK in "
+                     "Tools > SDK, JDK & Tool Paths.", "t_warn")
+        sdk = toolpaths.resolve("sdk", self.project_path)
+        if sdk:          # Gradle uses this when local.properties has no sdk.dir
+            env["ANDROID_HOME"] = env["ANDROID_SDK_ROOT"] = sdk
         serial = self.get_serial()
         if serial:
             env["ANDROID_SERIAL"] = serial     # install/connected tasks only touch the selected device

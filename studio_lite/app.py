@@ -18,7 +18,7 @@ from .config import (APP_NAME, CONSOLE_COLORS, IS_WIN, MAX_TABS, MAX_TERMINAL_LI
 from .util import (STACK_FRAME_RE, FileLoadError, classify_line, fmt_cmd, kill_process_tree, norm_path,
                    parse_build_link, popen_kwargs, read_text_file)
 from .editor import CodeEditorTab
-from . import images, tksafe
+from . import images, tksafe, toolpaths
 from .layout import LayoutMixin
 from .project import ProjectMixin
 from .build import BuildMixin
@@ -32,7 +32,7 @@ from .git_tools import GitMixin
 from .wizard import WizardMixin
 from .appearance import AppearanceMixin
 from .emulator import EmulatorMixin
-from .sdk import SdkMixin
+from .sdk import SdkMixin, ToolPathsMixin
 from .buildfix import BuildFixMixin
 from .navigation import NavigationMixin
 from .git_tools import GitChangesMixin
@@ -58,7 +58,7 @@ tksafe.install()      # before any Tk object exists: background threads must nev
 # --------------------------------------------------------------------------
 class LiteIDE(AppearanceMixin, LayoutMixin, ProjectMixin, BuildMixin, DeviceMixin, SearchMixin, RamMixin, LspMixin, SigningMixin,
               ApkAnalyzerMixin, GitMixin, WizardMixin, DepsMixin, UpdateMixin, EmulatorMixin,
-              SdkMixin, BuildFixMixin, NavigationMixin, GitChangesMixin,
+              SdkMixin, ToolPathsMixin, BuildFixMixin, NavigationMixin, GitChangesMixin,
               DeviceToolsMixin, ctk.CTk):
     def __init__(self):
         super().__init__()
@@ -71,6 +71,7 @@ class LiteIDE(AppearanceMixin, LayoutMixin, ProjectMixin, BuildMixin, DeviceMixi
         self.minsize(min(960, int((sw - 60) / dpi)), min(600, int((sh - 100) / dpi)))
 
         self.settings = load_settings()
+        toolpaths.load(self.settings)           # SDK / JDK / tool locations set by hand
         fonts = installed_fonts(self)
         self.ui_family = pick_font(fonts, UI_CANDIDATES, tkfont.nametofont("TkDefaultFont").actual("family"))
         default_mono = pick_font(fonts, MONO_CANDIDATES, tkfont.nametofont("TkFixedFont").actual("family"))
@@ -164,6 +165,7 @@ class LiteIDE(AppearanceMixin, LayoutMixin, ProjectMixin, BuildMixin, DeviceMixi
         self.after(300, self.refresh_devices)
         self.after(250, self._maximize)
         self.schedule_update_check()
+        self.after(3000, self.check_tool_paths)
         last = self.settings.get("last_project")
         if last and os.path.isdir(last):
             self.after(200, lambda: self.load_project(last))

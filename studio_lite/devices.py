@@ -1,9 +1,7 @@
 """adb devices, Wi-Fi pairing, Logcat (with crash finder) and scrcpy screen mirroring."""
 
-import glob
 import os
 import re
-import shutil
 import subprocess
 import threading
 import time
@@ -15,6 +13,7 @@ import customtkinter as ctk
 from .config import (APP_NAME, BUTTON_HOVER, DANGER, DANGER_HOVER, IS_WIN, LOGCAT_LEVELS, NO_DEVICE, ON_ACCENT,
                      PRIMARY_COLOR, SURFACE_ELEVATED, TEXT_PRIMARY, save_settings)
 from .highlight import LOGCAT_RE
+from . import toolpaths
 from .util import (ensure_adb_server, find_adb, kill_process_tree, popen_kwargs, run_capture)
 from .widgets import logcat_tag
 
@@ -28,8 +27,8 @@ class DeviceMixin:
     def adb_path(self, quiet=False):
         adb = find_adb(self.project_path)
         if not adb and not quiet:
-            self.log("adb not found. Install Android SDK Platform-Tools and add its folder to PATH "
-                     "(or set ANDROID_HOME).", "t_error")
+            self.log("adb not found. Install Android SDK Platform-Tools (Android Studio installs them), or choose "
+                     "the SDK / adb in Tools > SDK, JDK & Tool Paths.", "t_error")
         return adb
 
     def get_serial(self):
@@ -332,27 +331,7 @@ class DeviceMixin:
 
     # ----- screen mirroring (scrcpy) -----
     def find_scrcpy(self):
-        saved = self.settings.get("scrcpy_path")
-        if saved and os.path.isfile(saved):
-            return saved
-        found = shutil.which("scrcpy")
-        if found:
-            return found
-        patterns = []
-        home = os.path.expanduser("~")
-        if IS_WIN:
-            for base in (os.environ.get("LOCALAPPDATA", ""), home, os.path.join(home, "Downloads"),
-                         os.path.join(home, "Desktop"), "C:\\", os.environ.get("ProgramFiles", "")):
-                if base:
-                    patterns += [os.path.join(base, "scrcpy*", "scrcpy.exe"),
-                                 os.path.join(base, "scrcpy*", "scrcpy*", "scrcpy.exe")]
-        else:
-            patterns += [os.path.join(home, "scrcpy*", "scrcpy"), "/snap/bin/scrcpy", "/usr/local/bin/scrcpy"]
-        for pat in patterns:
-            hits = sorted(glob.glob(pat), reverse=True)        # newest version folder first
-            if hits:
-                return hits[0]
-        return None
+        return toolpaths.resolve("scrcpy")
 
     def mirror_screen(self):
         serial = self.get_serial()
@@ -378,7 +357,9 @@ class DeviceMixin:
                                                          ("All files", "*")])
             if not path:
                 return
-            self.settings["scrcpy_path"] = path
+            paths = dict(toolpaths.OVERRIDES)
+            paths["scrcpy"] = path
+            toolpaths.store(self.settings, paths)
             save_settings(self.settings)
             scrcpy = path
         env = os.environ.copy()

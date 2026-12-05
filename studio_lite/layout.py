@@ -254,6 +254,7 @@ class LayoutMixin:
         m["File"].add_command(label="Gradle Config...", accelerator="Ctrl+Alt+Shift+S",
                               command=self.open_project_structure)
         m["File"].add_command(label="Settings...", accelerator="Ctrl+Alt+S", command=self.open_settings)
+        m["File"].add_command(label="SDK, JDK & Tool Paths...", command=self.tool_paths_dialog)
         m["File"].add_separator()
         m["File"].add_command(label="Exit", command=self.on_close)
 
@@ -338,6 +339,7 @@ class LayoutMixin:
         tools.add_command(label="Generate App Icons...", command=self.generate_icons)
         tools.add_command(label="Check Dependency Updates...", command=self.check_dependency_updates)
         tools.add_command(label="SDK Manager / Gradle JDK...", command=self.sdk_manager_dialog)
+        tools.add_command(label="SDK, JDK & Tool Paths...", command=self.tool_paths_dialog)
         tools.add_separator()
         tools.add_command(label="Low-RAM Gradle Settings...", command=self.apply_low_ram_gradle)
         tools.add_command(label="Stop Gradle Daemons (free RAM)", command=self.stop_gradle_daemons)
@@ -843,7 +845,11 @@ class LayoutMixin:
                  font=self.uf(9), justify="left", wraplength=self.px(400)).grid(row=3, column=0, columnspan=2, sticky="w")
         ctk.CTkSwitch(frame, text="Check for Studio Lite updates on start", variable=updates_var, onvalue=True,
                       offvalue=False, progress_color=PRIMARY_COLOR).grid(row=4, column=0, columnspan=2, sticky="w", pady=8)
-        b = 5                           # the editor rows start below the appearance rows
+        ctk.CTkButton(frame, text="SDK, JDK & Tool Paths...", width=200, height=28, fg_color=SURFACE_ELEVATED,
+                      hover_color=BUTTON_HOVER, text_color=TEXT_PRIMARY,
+                      command=lambda: (win.destroy(), self.tool_paths_dialog())).grid(row=5, column=0, columnspan=2,
+                                                                                        sticky="w", pady=(0, 4))
+        b = 6                           # the editor rows start below the appearance rows
         theme_var = ctk.StringVar(value=s["theme"])
         family_var = ctk.StringVar(value=self.fonts["normal"].actual("family"))
         size_var = ctk.StringVar(value=str(s["font_size"]))

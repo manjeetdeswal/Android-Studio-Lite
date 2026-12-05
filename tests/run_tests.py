@@ -1451,6 +1451,74 @@ pump(0.3)
 check("and done on the UI thread", tksafe.pending_count() == 0
       and _fname not in app.tk.splitlist(app.tk.call("font", "names")))
 
+# ---- SDK, JDK & tool paths ----
+from studio_lite import toolpaths  # noqa: E402
+nc = os.path.normcase
+check("SDK found automatically (ANDROID_HOME)", nc(toolpaths.detect("sdk", PROJ) or "") == nc(F["sdk"]),
+      toolpaths.candidates("sdk", PROJ))
+check("JDKs found (incl. ~/.jdks)", any(nc(p) == nc(F["jdk17"]) for p in toolpaths.candidates("jdk")),
+      toolpaths.candidates("jdk"))
+check("adb, emulator, sdkmanager found", nc(os.path.dirname(toolpaths.resolve("adb", PROJ) or "")) == nc(F["tools"])
+      and nc(os.path.dirname(toolpaths.resolve("emulator", PROJ) or "")) == nc(F["tools"])
+      and nc(toolpaths.resolve("sdkmanager", PROJ) or "").startswith(nc(F["sdk"])),
+      [toolpaths.resolve(k, PROJ) for k in ("adb", "emulator", "sdkmanager")])
+check("SDK's own description", "platforms 36, 34" in toolpaths.describe("sdk", F["sdk"]),
+      toolpaths.describe("sdk", F["sdk"]))
+check("older settings carried over", (lambda s: (toolpaths.load(s), toolpaths.OVERRIDES.copy())[1])(
+    {"gradle_jdk": F["jdk17"], "scrcpy_path": F["scrcpy"]}) == {"jdk": F["jdk17"], "scrcpy": F["scrcpy"]})
+toolpaths.store(app.settings, {})
+shown.clear()
+app.tool_paths_dialog()
+ui = app._paths_ui
+check("Tool Paths dialog detects everything", wait_for(lambda: ui["state"]["detected"], 20)
+      and nc(ui["rows"]["sdk"]["combo"].get()) == nc(F["sdk"])
+      and "Found automatically" in ui["rows"]["sdk"]["status"].cget("text")
+      and "platforms 36, 34" in ui["rows"]["sdk"]["status"].cget("text"),
+      {k: (r["combo"].get(), r["status"].cget("text")) for k, r in ui["rows"].items()})
+shot("33_tool_paths")
+rows = ui["rows"]
+rows["adb"]["combo"].set(os.path.join(BASE, "no", "such", "adb")); ui["set_manual"]("adb")
+check("a wrong path is shown in red", "this isn't the adb program" in rows["adb"]["status"].cget("text"),
+      rows["adb"]["status"].cget("text"))
+ui["save"]()
+check("and Save refuses it", shown and shown[-1][0] == "showerror" and ui["win"].winfo_exists()
+      and not toolpaths.OVERRIDES, shown[-1:])
+rows["adb"]["auto_fn"]()
+check("Auto goes back to the found one", nc(os.path.dirname(rows["adb"]["combo"].get())) == nc(F["tools"])
+      and not rows["adb"]["manual"])
+rows["jdk"]["combo"].set(F["jdk17"]); ui["set_manual"]("jdk")
+ui["sdk_dir"].set(True)
+ui["save"]()
+pump(0.2)
+saved = json.load(open(config.SETTINGS_FILE))
+check("a JDK chosen by hand is saved", saved["tool_paths"] == {"jdk": F["jdk17"]} and not ui["win"].winfo_exists(),
+      saved.get("tool_paths"))
+env = app.gradle_env()
+check("Gradle gets that JDK and the SDK", nc(env["JAVA_HOME"]) == nc(F["jdk17"])
+      and nc(env["ANDROID_HOME"]) == nc(F["sdk"]), (env.get("JAVA_HOME"), env.get("ANDROID_HOME")))
+check("keytool follows the chosen JDK", nc(toolpaths.resolve("keytool") or "") == nc(
+    os.path.join(F["jdk17"], "bin", "keytool.exe" if os.name == "nt" else "keytool")) or
+    not os.path.isfile(os.path.join(F["jdk17"], "bin", "keytool.exe" if os.name == "nt" else "keytool")))
+lp = open(J("local.properties")).read()
+check("sdk.dir written to local.properties", "sdk.dir=" + F["sdk"].replace("\\", "\\\\").replace(":", "\\:") in lp, lp)
+app.tool_paths_dialog()
+ui = app._paths_ui
+wait_for(lambda: ui["state"]["detected"], 20)
+check("dialog shows the hand-set JDK", nc(ui["rows"]["jdk"]["combo"].get()) == nc(F["jdk17"])
+      and "Set by hand" in ui["rows"]["jdk"]["status"].cget("text") and "Java 17" in
+      ui["rows"]["jdk"]["status"].cget("text"), ui["rows"]["jdk"]["status"].cget("text"))
+ui["rows"]["jdk"]["auto_fn"]()
+ui["save"]()
+check("Auto clears it again", toolpaths.OVERRIDES == {} and json.load(open(config.SETTINGS_FILE))["tool_paths"] == {})
+_real_sdk_candidates = toolpaths.sdk_candidates
+toolpaths.sdk_candidates = lambda project=None: []       # as if no SDK were installed (CI machines have real ones)
+app.check_tool_paths()
+check("missing SDK reported at start", wait_for(lambda: "Android SDK not found" in app.status_left.cget("text"), 10)
+      and [w.cget("text") for w in app.status_actions.winfo_children()] == ["Set paths..."],
+      app.status_left.cget("text"))
+toolpaths.sdk_candidates = _real_sdk_candidates
+app._restore_breadcrumb()
+
 # ---- dependency update checker ----
 from studio_lite import deps, wizard, updates  # noqa: E402
 check("version order", deps.version_key("1.10.0") > deps.version_key("1.9.2")

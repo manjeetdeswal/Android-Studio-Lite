@@ -9,8 +9,9 @@ import customtkinter as ctk
 
 from .config import (BUTTON_HOVER, LOW_RAM_PROPS, ON_ACCENT, PRIMARY_COLOR, PRIMARY_HOVER, SURFACE_ELEVATED,
                      TEXT_PRIMARY, save_settings)
+from . import toolpaths
 from .sdk import find_jdks, find_sdk, has_platform, pick_jdk
-from .util import FileLoadError, norm_path, read_text_file, sdk_dirs, write_text_file
+from .util import FileLoadError, norm_path, read_text_file, write_text_file
 
 JDK_DOWNLOAD_URL = "https://adoptium.net/temurin/releases/?version=17"
 CLASS_FILE_JAVA = {52: 8, 55: 11, 61: 17, 65: 21, 66: 22, 67: 23, 68: 24, 69: 25, 70: 26}
@@ -134,7 +135,7 @@ class BuildFixMixin:
         kind = p["kind"]
         again = self.build_again
         if kind == "sdk_location":
-            return [("Set SDK location", self.fix_sdk_location)]
+            return [("Set SDK location", self.fix_sdk_location), ("Tool Paths...", self.tool_paths_dialog)]
         if kind == "compile_sdk":
             return [("Use compileSdk %d" % p["api"], lambda: self.fix_compile_sdk(p["api"]))]
         if kind in ("platform", "build_tools"):
@@ -144,7 +145,7 @@ class BuildFixMixin:
             return [("Accept licences and build", lambda: self.accept_sdk_licences(then=lambda ok: ok and again()))]
         if kind in ("jdk_old", "jdk_new"):
             return [("Use a suitable JDK", lambda: self.fix_jdk(p.get("need", 17), p.get("max_java"))),
-                    ("Choose JDK...", self.sdk_manager_dialog)]
+                    ("Choose JDK...", self.tool_paths_dialog)]
         if kind == "gradle_old":
             return [("Use Gradle %s" % p["version"], lambda: self.fix_gradle_version(p["version"]))]
         if kind == "memory":
@@ -164,23 +165,17 @@ class BuildFixMixin:
 
     # ----- the fixes -----
     def fix_sdk_location(self):
-        sdk = next((d for d in sdk_dirs(None) if os.path.isdir(os.path.join(d, "platforms"))), None)
+        sdk = toolpaths.resolve("sdk", self.project_path)
         if not sdk:
             from tkinter import filedialog
             sdk = filedialog.askdirectory(parent=self, title="Choose the Android SDK folder")
             if not sdk:
                 return
-        path = os.path.join(self.project_path, "local.properties")
-        try:
-            text, enc, nl = read_text_file(path)
-        except (OSError, FileLoadError):
-            text, enc, nl = "", "utf-8", "\n"
-        value = sdk.replace("\\", "\\\\").replace(":", "\\:")
-        if re.search(r"^\s*sdk\.dir\s*=", text, re.M):
-            text = re.sub(r"^\s*sdk\.dir\s*=.*$", lambda m: "sdk.dir=" + value, text, flags=re.M)
-        else:
-            text = text.rstrip("\n") + ("\n" if text.strip() else "") + "sdk.dir=" + value + "\n"
-        write_text_file(path, text, enc, nl)
+            paths = dict(toolpaths.OVERRIDES)
+            paths["sdk"] = os.path.normpath(sdk)         # remember it (Tools > SDK, JDK & Tool Paths)
+            toolpaths.store(self.settings, paths)
+            save_settings(self.settings)
+        self.write_sdk_dir(sdk)
         self.log("local.properties: sdk.dir=%s" % sdk, "t_ok")
         self.build_again()
 

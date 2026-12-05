@@ -6,14 +6,18 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
-from .config import (BG_COLOR, BUTTON_HOVER, IS_MAC, IS_WIN, PRIMARY_COLOR, PRIMARY_HOVER, SCROLL_THUMB,
-                     SCROLL_THUMB_HOVER, SURFACE_COLOR, SURFACE_ELEVATED, TEXT_PRIMARY, TEXT_SECONDARY, save_settings)
-from .util import exe, fmt_cmd, popen_kwargs, run_capture, sdk_dirs, studio_jdk_dirs
+from .config import (BG_COLOR, BUTTON_HOVER, ERROR_TEXT, IS_MAC, IS_WIN, PRIMARY_COLOR, PRIMARY_HOVER,
+                     RUN_GREEN, SCROLL_THUMB, SCROLL_THUMB_HOVER, SURFACE_COLOR, SURFACE_ELEVATED,
+                     TEXT_PRIMARY, TEXT_SECONDARY, save_settings)
+from . import toolpaths
+from .util import (FileLoadError, exe, fmt_cmd, norm_path, popen_kwargs, read_text_file, run_capture,
+                   studio_jdk_dirs, write_text_file)
 
 COMMON_PACKAGES = ("platform-tools", "emulator", "platforms;android-36", "platforms;android-35",
                    "build-tools;36.0.0", "build-tools;35.0.0", "system-images;android-35;google_apis;x86_64",
@@ -23,24 +27,24 @@ LICENCES_URL = "https://developer.android.com/studio/terms"
 
 # ----------------------------------------------------------------------------- SDK
 def find_sdk(project):
-    for d in sdk_dirs(project):
-        if os.path.isdir(d):
-            return d
-    return None
+    return toolpaths.resolve("sdk", project)
 
 
-def find_sdkmanager(sdk):
-    candidates = []
+def find_sdkmanager(sdk=None):
+    """sdkmanager: the one set by hand, else the one in this SDK, else any found."""
+    manual = toolpaths.OVERRIDES.get("sdkmanager")
+    if toolpaths.valid("sdkmanager", manual):
+        return manual
     if sdk:
-        candidates.append(os.path.join(sdk, "cmdline-tools", "latest", "bin"))
-        candidates += sorted(glob.glob(os.path.join(sdk, "cmdline-tools", "*", "bin")), reverse=True)
-        candidates.append(os.path.join(sdk, "tools", "bin"))
-    for d in candidates:
-        for name in (("sdkmanager.bat", "sdkmanager.cmd") if IS_WIN else ("sdkmanager",)):
-            p = os.path.join(d, name)
-            if os.path.isfile(p):
-                return p
-    return shutil.which("sdkmanager")
+        folders = [os.path.join(sdk, "cmdline-tools", "latest", "bin")]
+        folders += sorted(glob.glob(os.path.join(sdk, "cmdline-tools", "*", "bin")), reverse=True)
+        folders.append(os.path.join(sdk, "tools", "bin"))
+        for d in folders:
+            for name in (("sdkmanager.bat", "sdkmanager.cmd") if IS_WIN else ("sdkmanager",)):
+                p = os.path.join(d, name)
+                if os.path.isfile(p):
+                    return p
+    return toolpaths.detect("sdkmanager")
 
 
 def installed_packages(sdk):
@@ -109,6 +113,9 @@ def jdk_candidates():
         real = os.path.realpath(java)
         dirs.append(os.path.dirname(os.path.dirname(real)))
     dirs += studio_jdk_dirs()
+    for studio in toolpaths.studio_dirs():          # Android Studio's own JDK (jbr), any install location
+        dirs += [os.path.join(studio, "jbr"), os.path.join(studio, "jre"),
+                 os.path.join(studio, "jbr", "Contents", "Home")]
     home = os.path.expanduser("~")
     patterns = [os.path.join(home, ".jdks", "*"), os.path.join(home, ".gradle", "jdks", "*"),
                 os.path.join(home, ".sdkman", "candidates", "java", "*")]
@@ -158,12 +165,14 @@ def pick_jdk(jdks, minimum=17, maximum=None):
 # ----------------------------------------------------------------------------- UI
 class SdkMixin:
     def gradle_jdk(self):
-        """JAVA_HOME chosen in the SDK Manager, or None for automatic."""
-        path = self.settings.get("gradle_jdk") or ""
-        return path if path and os.path.isfile(os.path.join(path, "bin", exe("java"))) else None
+        """JAVA_HOME set by hand (Tool Paths / SDK Manager), or None for automatic."""
+        path = toolpaths.OVERRIDES.get("jdk")
+        return path if toolpaths.valid("jdk", path) else None
 
     def set_gradle_jdk(self, path):
-        self.settings["gradle_jdk"] = path or ""
+        paths = dict(toolpaths.OVERRIDES)
+        paths["jdk"] = path or ""
+        toolpaths.store(self.settings, paths)
         save_settings(self.settings)
         self.notify("Gradle JDK: %s" % (path or "automatic (JAVA_HOME / PATH / Android Studio)"), "t_ok")
 
@@ -343,6 +352,200 @@ class SdkMixin:
             win.destroy()
         ctk.CTkButton(buttons, text="OK", width=90, fg_color=PRIMARY_COLOR, hover_color=PRIMARY_HOVER,
                       command=save).pack(side="right", padx=(6, 20), pady=12)
+        ctk.CTkButton(buttons, text="All tool paths...", width=130, fg_color=SURFACE_ELEVATED, hover_color=BUTTON_HOVER,
+                      text_color=TEXT_PRIMARY, command=lambda: (win.destroy(), self.tool_paths_dialog())).pack(
+            side="left", padx=20, pady=12)
         ctk.CTkButton(buttons, text="Cancel", width=80, fg_color=SURFACE_ELEVATED, hover_color=BUTTON_HOVER,
                       text_color=TEXT_PRIMARY, command=win.destroy).pack(side="right", pady=12)
         self._sdk_ui = (win, pkg_var, install, jdk_var, labels, save)       # used by tests
+
+
+class ToolPathsMixin:
+    """Tools > SDK, JDK & Tool Paths: everything Studio Lite runs, found automatically, changeable by hand."""
+
+    def check_tool_paths(self):
+        """At start-up: say so (once) if the Android SDK or a JDK can't be found."""
+        project = self.project_path
+
+        def work():
+            missing = []
+            if not toolpaths.resolve("sdk", project):
+                missing.append("Android SDK")
+            if not (toolpaths.resolve("jdk") or os.environ.get("JAVA_HOME") or shutil.which("java")):
+                missing.append("JDK")
+            if missing:
+                self.call_ui(self.notify, "%s not found - builds need %s." % (
+                    " and ".join(missing), "them" if len(missing) > 1 else "it"), "t_warn", None,
+                    [("Set paths...", self.tool_paths_dialog)])
+        threading.Thread(target=work, daemon=True).start()
+
+    def tool_paths_dialog(self):
+        project = self.project_path
+        win = self._dialog("SDK, JDK & Tool Paths", 780, 600)
+        tk.Label(win, text="Studio Lite finds these by itself on Windows, Linux and macOS. To use another one, pick it "
+                           "from the list, type a path or Browse. Auto goes back to finding it automatically.",
+                 bg=BG_COLOR, fg=TEXT_SECONDARY, font=self.uf(10), justify="left",
+                 wraplength=self.px(740)).pack(anchor="w", padx=18, pady=(14, 6))
+        buttons = ctk.CTkFrame(win, fg_color="transparent")
+        buttons.pack(side="bottom", fill="x")
+        body = ctk.CTkScrollableFrame(win, fg_color="transparent", scrollbar_button_color=SCROLL_THUMB,
+                                      scrollbar_button_hover_color=SCROLL_THUMB_HOVER)
+        body.pack(fill="both", expand=True, padx=(14, 6), pady=(0, 4))
+        body.grid_columnconfigure(1, weight=1)
+        rows = {}
+        state = {"detected": False, "gen": 0}
+
+        def show_status(key):
+            r = rows[key]
+            value = r["combo"].get().strip()
+            ok = toolpaths.valid(key, value)
+            info = r["info"].get(value)
+            if not value:
+                text, color = "Not found. Install it, or Browse to where it is.", ERROR_TEXT
+            elif not ok:
+                text, color = "Wrong place: this isn't %s." % (
+                    "an Android SDK folder (it has platform-tools, platforms...)" if key == "sdk" else
+                    "a JDK folder (it has bin/java)" if key == "jdk" else
+                    "the %s program" % toolpaths.LABELS[key]), ERROR_TEXT
+            else:
+                how = "Set by hand" if r["manual"] else "Found automatically"
+                text, color = "%s ✓  %s" % (how, info or ""), RUN_GREEN if not r["manual"] else TEXT_PRIMARY
+            r["status"].configure(text=text, fg=color)
+
+        def set_manual(key, manual=True):
+            rows[key]["manual"] = manual
+            show_status(key)
+
+        for i, (key, label, kind, purpose) in enumerate(toolpaths.TOOLS):
+            row = i * 2
+            name = tk.Frame(body, bg=BG_COLOR)
+            name.grid(row=row, column=0, rowspan=2, sticky="nw", pady=(8, 0), padx=(0, 10))
+            tk.Label(name, text=label, bg=BG_COLOR, fg=TEXT_PRIMARY, font=self.uf(10, "bold")).pack(anchor="w")
+            tk.Label(name, text=purpose, bg=BG_COLOR, fg=TEXT_SECONDARY, font=self.uf(8), justify="left",
+                     wraplength=self.px(170)).pack(anchor="w")
+            combo = ctk.CTkComboBox(body, values=[], fg_color=SURFACE_COLOR, border_color=SURFACE_ELEVATED,
+                                    button_color=SURFACE_ELEVATED, text_color=TEXT_PRIMARY,
+                                    command=lambda v, k=key: set_manual(k))
+            combo.grid(row=row, column=1, sticky="ew", pady=(10, 0))
+            combo.set("detecting...")
+            combo.bind("<KeyRelease>", lambda e, k=key: set_manual(k))
+
+            def browse(k=key, kd=kind):
+                if kd == "dir":
+                    path = filedialog.askdirectory(parent=win, title="Choose the %s folder" % toolpaths.LABELS[k])
+                else:
+                    path = filedialog.askopenfilename(parent=win, title="Choose %s" % toolpaths.LABELS[k])
+                if path:
+                    rows[k]["combo"].set(os.path.normpath(path))
+                    describe_soon(k)
+                    set_manual(k)
+
+            def auto(k=key):
+                rows[k]["combo"].set(rows[k]["auto"] or "")
+                set_manual(k, False)
+            ctk.CTkButton(body, text="Browse...", width=84, height=28, fg_color=SURFACE_ELEVATED,
+                          hover_color=BUTTON_HOVER, text_color=TEXT_PRIMARY, command=browse).grid(
+                row=row, column=2, padx=(6, 0), pady=(10, 0))
+            ctk.CTkButton(body, text="Auto", width=56, height=28, fg_color=SURFACE_ELEVATED, hover_color=BUTTON_HOVER,
+                          text_color=TEXT_PRIMARY, command=auto).grid(row=row, column=3, padx=(6, 0), pady=(10, 0))
+            status = tk.Label(body, text="", bg=BG_COLOR, fg=TEXT_SECONDARY, font=self.uf(9), anchor="w",
+                              justify="left")
+            status.grid(row=row + 1, column=1, columnspan=3, sticky="w", padx=2)
+            rows[key] = {"combo": combo, "status": status, "manual": bool(toolpaths.OVERRIDES.get(key)),
+                         "auto": None, "info": {}, "auto_fn": auto, "browse_fn": browse}
+
+        def describe_soon(key):
+            value = rows[key]["combo"].get().strip()
+
+            def work():
+                text = toolpaths.describe(key, value)
+                self.call_ui(lambda: win.winfo_exists() and (rows[key]["info"].__setitem__(value, text),
+                                                             show_status(key)))
+            threading.Thread(target=work, daemon=True).start()
+
+        def detect():
+            state["gen"] += 1
+            gen = state["gen"]
+            for r in rows.values():
+                r["status"].configure(text="Looking...", fg=TEXT_SECONDARY)
+
+            def work():
+                found = {}
+                for key in rows:
+                    cands = toolpaths.candidates(key, project)
+                    manual = toolpaths.OVERRIDES.get(key)
+                    info = {p: toolpaths.describe(key, p) for p in cands[:6] + ([manual] if manual else [])}
+                    found[key] = (cands, info)
+                self.call_ui(lambda: win.winfo_exists() and gen == state["gen"] and fill(found))
+            threading.Thread(target=work, daemon=True).start()
+
+        def fill(found):
+            for key, (cands, info) in found.items():
+                r = rows[key]
+                r["auto"], r["info"] = (cands[0] if cands else None), info
+                current = r["combo"].get().strip()
+                r["combo"].configure(values=cands)
+                if r["manual"] and current not in ("", "detecting..."):
+                    pass                                  # keep what the user picked or typed
+                elif r["manual"]:
+                    r["combo"].set(toolpaths.OVERRIDES.get(key, ""))
+                else:
+                    r["combo"].set(r["auto"] or "")
+                show_status(key)
+            state["detected"] = True
+        sdk_dir_var = tk.BooleanVar(value=bool(project))
+        if project:
+            ctk.CTkCheckBox(buttons, text="Also write the SDK into this project's local.properties (sdk.dir)",
+                            variable=sdk_dir_var, onvalue=True, offvalue=False, checkbox_width=16,
+                            checkbox_height=16, font=self.cf(9)).pack(side="left", padx=18)
+
+        def save():
+            if not state["detected"]:
+                return
+            bad = [toolpaths.LABELS[k] for k, r in rows.items() if r["manual"]
+                   and r["combo"].get().strip() and not toolpaths.valid(k, r["combo"].get().strip())]
+            if bad:
+                messagebox.showerror("Check the paths", "These paths don't point to the right thing:\n\n" +
+                                     "\n".join(bad) + "\n\nFix them, or press Auto.", parent=win)
+                return
+            paths = {k: (r["combo"].get().strip() if r["manual"] else "") for k, r in rows.items()}
+            old_git = toolpaths.git_exe()
+            toolpaths.store(self.settings, paths)
+            save_settings(self.settings)
+            sdk = toolpaths.resolve("sdk", project)
+            if project and sdk_dir_var.get() and sdk:
+                self.write_sdk_dir(sdk)
+            win.destroy()
+            self.notify("Tool paths saved.", "t_ok")
+            self.refresh_devices()
+            self.refresh_emulators()
+            if project and toolpaths.git_exe() != old_git:
+                self.detect_git()
+        ctk.CTkButton(buttons, text="Save", width=90, fg_color=PRIMARY_COLOR, hover_color=PRIMARY_HOVER,
+                      command=save).pack(side="right", padx=(6, 18), pady=12)
+        ctk.CTkButton(buttons, text="Cancel", width=80, fg_color=SURFACE_ELEVATED, hover_color=BUTTON_HOVER,
+                      text_color=TEXT_PRIMARY, command=win.destroy).pack(side="right", pady=12)
+        ctk.CTkButton(buttons, text="↻ Detect again", width=120, fg_color=SURFACE_ELEVATED,
+                      hover_color=BUTTON_HOVER, text_color=TEXT_PRIMARY, command=detect).pack(side="right", padx=6,
+                                                                                            pady=12)
+        detect()
+        self._paths_ui = {"win": win, "rows": rows, "save": save, "state": state, "sdk_dir": sdk_dir_var,
+                          "set_manual": set_manual, "detect": detect}       # used by tests
+
+    def write_sdk_dir(self, sdk):
+        """sdk.dir in the open project's local.properties (Gradle reads the SDK location from there first)."""
+        path = os.path.join(self.project_path, "local.properties")
+        try:
+            text, enc, nl = read_text_file(path)
+        except (OSError, FileLoadError):
+            text, enc, nl = "", "utf-8", "\n"
+        value = sdk.replace("\\", "\\\\").replace(":", "\\:")
+        if re.search(r"^\s*sdk\.dir\s*=", text, re.M):
+            new = re.sub(r"^\s*sdk\.dir\s*=.*$", lambda m: "sdk.dir=" + value, text, flags=re.M)
+        else:
+            new = text.rstrip("\n") + ("\n" if text.strip() else "") + "sdk.dir=" + value + "\n"
+        if new != text:
+            write_text_file(path, new, enc, nl)
+            tab = self.tabs.get(norm_path(path))
+            if tab is not None and not tab.is_modified():
+                tab.reload()

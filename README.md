@@ -32,6 +32,7 @@ Studio Lite finds them on PATH, in `ANDROID_HOME`, in `local.properties` or in A
 | Projects | New Project wizard (Empty Views / Empty Compose Activity, built for real with Gradle in CI), Gradle Config dialog, app icon generator |
 | Dependencies | Tools > Check Dependency Updates: reads `gradle/libs.versions.toml`, `group:name:version` strings in build files and the Gradle wrapper, finds newer stable versions on Google's Maven, Maven Central and the Gradle Plugin Portal, and updates the ticked ones in one click (major updates start unticked) |
 | Look | Settings > Appearance: Dark or Light theme and UI scale 90-200% for HiDPI laptop screens (bigger tabs, tree, menus, buttons and editor text). Both apply as soon as you press OK, no restart. Narrow windows fold the menus into a ☰ button |
+| Tool paths | File > SDK, JDK & Tool Paths: the Android SDK, JDK, adb, emulator, sdkmanager, keytool, Git and scrcpy are found automatically on Windows, Linux and macOS (environment variables, PATH, Android Studio's own JDK, the usual install folders). Each one can be picked from what was found, typed or browsed; Auto goes back to automatic. Studio Lite warns at start if the SDK or a JDK is missing |
 | Updates | Once a day Studio Lite checks GitHub Releases and says when a new version is out (status bar: Download / Skip this version). Help > Check for Updates checks now; Settings turns it off |
 | Low RAM | RAM meter (system + Gradle + Kotlin daemon; click to free memory), Low-RAM Gradle settings, max 12 open tabs |
 | Git | Coloured file status, change markers in the editor margin (click one for the diff), side-by-side diff (also from the commit dialog), branch switch / create from the status bar, Commit (Ctrl+K), Pull (Ctrl+T), Push (Ctrl+Shift+K), history |
@@ -84,7 +85,7 @@ so no phone or SDK is needed. On Linux run them under a display (for example `xv
 | `devices.py` | adb, Device Manager, Logcat, crash finder, scrcpy |
 | `search.py` | Go to File, Find in Files, Replace in Files, Rename |
 | `navigation.py` | Go to Declaration, Find Usages, File Structure, Back / Forward |
-| `buildfix.py`, `sdk.py` | Build-error fixes, SDK Manager, Gradle JDK |
+| `buildfix.py`, `sdk.py`, `toolpaths.py` | Build-error fixes, SDK Manager, Gradle JDK, tool paths |
 | `emulator.py` | Emulator launcher |
 | `device_tools.py` | Screenshot, screen recording, Device Explorer, Terminal |
 | `templates.py` | Live templates |
@@ -98,4 +99,5 @@ so no phone or SDK is needed. On Linux run them under a display (for example `xv
 | `ram.py` | RAM meter |
 | `lsp.py` | Optional language server client |
 | `appearance.py` | UI scale and Dark/Light theme (live switching) |
+| `tksafe.py` | Keeps Tk calls on the UI thread |
 | `widgets.py`, `config.py`, `util.py` | Shared widgets, settings/colours, file and process helpers |

@@ -169,7 +169,8 @@ DEFAULT_SETTINGS = {
     "ui_theme": "Dark",                    # Dark / Light
     "ui_scale": 100,                       # percent
     "check_updates": True,
-    "gradle_jdk": "",                      # JAVA_HOME for Gradle; "" = automatic
+    "tool_paths": {},                      # SDK / JDK / adb / git... set by hand; missing = found automatically
+    "gradle_jdk": "",                      # kept in step with tool_paths["jdk"] (older versions read it)
     "skipped_version": "",
     "last_update_check": 0.0,
     "gradle_offline": False,
