@@ -163,6 +163,7 @@ jobs:
         continue-on-error: true      # fine if some platforms have nothing to download
         with:
           path: assets
+          pattern: StudioLite-*      # only the app packages (not template APKs or Gradle reports)
           merge-multiple: true
       - name: Write release notes
         env:
@@ -172,7 +173,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           shopt -s nullglob
-          files=(assets/*)
+          files=(assets/StudioLite-*.zip assets/StudioLite-*.tar.gz)
           if [ ${#files[@]} -eq 0 ]; then
             echo "::error::No platform built successfully - nothing to publish."
             exit 1
@@ -244,9 +245,13 @@ jobs:
             echo "Tag $TAG exists without a release: deleting it"
             gh api -X DELETE "repos/$REPO/git/refs/tags/$TAG"
           fi
+          # only the app packages, never folders or anything else that landed in assets/
+          shopt -s nullglob
+          files=(assets/StudioLite-*.zip assets/StudioLite-*.tar.gz)
+          echo "Uploading: ${files[*]}"
           # the tag is re-created at the commit this run built
           for attempt in 1 2 3; do
-            gh release create "$TAG" assets/* \
+            gh release create "$TAG" "${files[@]}" \
               --repo "$REPO" \
               --target "${{ github.sha }}" \
               --title "Studio Lite $VERSION" \
@@ -254,6 +259,8 @@ jobs:
               --generate-notes \
               ${{ inputs.prerelease && '--prerelease' || '' }} && exit 0
             echo "gh release create failed (attempt $attempt) - the old tag may still be going away; retrying"
+            # a release created before an upload failed would block the next attempt
+            gh release delete "$TAG" --repo "$REPO" --yes --cleanup-tag > /dev/null 2>&1 || true
             sleep 10
           done
           exit 1
