@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import time
 import tkinter as tk
-from tkinter import filedialog, messagebox
+from tkinter import messagebox
 
 import customtkinter as ctk
 
@@ -16,6 +16,7 @@ try:  # Pillow is only needed for the icon generator
 except ImportError:
     Image = ImageChops = ImageDraw = None
 
+from .dialogs import ask_open_file, ask_save_file
 from .config import (ERROR_TEXT, IS_MAC, IS_WIN, LOW_RAM_PROPS, PRIMARY_COLOR, PRIMARY_HOVER, SURFACE_COLOR,
                      SURFACE_ELEVATED, TEXT_PRIMARY, TEXT_SECONDARY)
 from .signing import build_type_of
@@ -247,7 +248,7 @@ class BuildMixin:
         form = ctk.CTkFrame(win, fg_color="transparent")
         form.pack(fill="both", expand=True, padx=20, pady=(16, 0))
         form.grid_columnconfigure(1, weight=1)
-        fields = [("Alias", "upload", ""), ("Password", "", "*"), ("Confirm password", "", "*"),
+        fields = [("Alias", "key0", ""), ("Password", "", "*"), ("Confirm password", "", "*"),
                   ("Validity (years)", "25", ""), ("First & last name", "", ""), ("Organization", "", ""),
                   ("City", "", ""), ("State", "", ""), ("Country code", "", "")]
         entries = {}
@@ -269,7 +270,7 @@ class BuildMixin:
                      border_color=SURFACE_ELEVATED).pack(side="left", fill="x", expand=True)
 
         def browse():
-            p = filedialog.asksaveasfilename(parent=win, initialdir=self.project_path, initialfile="release-key.jks",
+            p = ask_save_file(parent=win, initialdir=self.project_path, initialfile="release-key.jks",
                                              defaultextension=".jks", filetypes=[("Keystore", "*.jks")])
             if p:
                 out_var.set(p)
@@ -363,7 +364,7 @@ class BuildMixin:
         if not os.path.isdir(res_dir):
             self.log("Could not find %s" % res_dir, "t_error")
             return
-        img_path = filedialog.askopenfilename(parent=self, title="Choose a square icon (512x512 or larger)",
+        img_path = ask_open_file(parent=self, title="Choose a square icon (512x512 or larger)",
                                               filetypes=[("Images", "*.png *.jpg *.jpeg *.webp"), ("All files", "*.*")])
         if not img_path:
             return

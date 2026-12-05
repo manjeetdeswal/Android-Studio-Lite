@@ -8,10 +8,11 @@ import shutil
 import subprocess
 import threading
 import tkinter as tk
-from tkinter import filedialog, messagebox
+from tkinter import messagebox
 
 import customtkinter as ctk
 
+from .dialogs import ask_directory, ask_open_file
 from .config import (BG_COLOR, BUTTON_HOVER, ERROR_TEXT, IS_MAC, IS_WIN, PRIMARY_COLOR, PRIMARY_HOVER,
                      RUN_GREEN, SCROLL_THUMB, SCROLL_THUMB_HOVER, SURFACE_COLOR, SURFACE_ELEVATED,
                      TEXT_PRIMARY, TEXT_SECONDARY, save_settings)
@@ -331,7 +332,7 @@ class SdkMixin:
                           dynamic_resizing=False).grid(row=row[0], column=0, columnspan=2, sticky="ew", pady=4)
 
         def browse():
-            path = filedialog.askdirectory(parent=win, title="Choose a JDK folder (it has bin/java)")
+            path = ask_directory(parent=win, title="Choose a JDK folder (it has bin/java)")
             if path:
                 if not os.path.isfile(os.path.join(path, "bin", exe("java"))):
                     messagebox.showerror("Not a JDK", "%s has no bin/%s." % (path, exe("java")), parent=win)
@@ -432,9 +433,9 @@ class ToolPathsMixin:
 
             def browse(k=key, kd=kind):
                 if kd == "dir":
-                    path = filedialog.askdirectory(parent=win, title="Choose the %s folder" % toolpaths.LABELS[k])
+                    path = ask_directory(parent=win, title="Choose the %s folder" % toolpaths.LABELS[k])
                 else:
-                    path = filedialog.askopenfilename(parent=win, title="Choose %s" % toolpaths.LABELS[k])
+                    path = ask_open_file(parent=win, title="Choose %s" % toolpaths.LABELS[k])
                 if path:
                     rows[k]["combo"].set(os.path.normpath(path))
                     describe_soon(k)

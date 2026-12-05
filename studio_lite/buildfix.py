@@ -7,6 +7,7 @@ import webbrowser
 
 import customtkinter as ctk
 
+from .dialogs import ask_directory
 from .config import (BUTTON_HOVER, LOW_RAM_PROPS, ON_ACCENT, PRIMARY_COLOR, PRIMARY_HOVER, SURFACE_ELEVATED,
                      TEXT_PRIMARY, save_settings)
 from . import toolpaths
@@ -167,8 +168,7 @@ class BuildFixMixin:
     def fix_sdk_location(self):
         sdk = toolpaths.resolve("sdk", self.project_path)
         if not sdk:
-            from tkinter import filedialog
-            sdk = filedialog.askdirectory(parent=self, title="Choose the Android SDK folder")
+            sdk = ask_directory(parent=self, title="Choose the Android SDK folder")
             if not sdk:
                 return
             paths = dict(toolpaths.OVERRIDES)

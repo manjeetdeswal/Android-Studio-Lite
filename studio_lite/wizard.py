@@ -7,10 +7,10 @@ import stat
 import subprocess
 import tkinter as tk
 import urllib.request
-from tkinter import filedialog
 
 import customtkinter as ctk
 
+from .dialogs import ask_directory
 from .config import (BG_COLOR, ERROR_TEXT, IS_WIN, LOW_RAM_PROPS, NO_WINDOW, PRIMARY_COLOR, PRIMARY_HOVER,
                      SURFACE_COLOR, SURFACE_ELEVATED, TEXT_PRIMARY, TEXT_SECONDARY)
 from .util import sdk_dirs, write_text_file
@@ -478,7 +478,7 @@ class WizardMixin:
         sync()
 
         def browse():
-            p = filedialog.askdirectory(parent=win, title="Parent folder for the project")
+            p = ask_directory(parent=win, title="Parent folder for the project")
             if p:
                 state["loc_auto"] = False
                 loc_e.delete(0, "end")

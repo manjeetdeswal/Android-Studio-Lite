@@ -44,6 +44,7 @@ os.environ.update(STUDIO_LITE_GOOGLE_MAVEN=WEB_URL + "/google", STUDIO_LITE_MAVE
                   STUDIO_LITE_PLUGIN_PORTAL=WEB_URL + "/portal", STUDIO_LITE_GRADLE_VERSIONS=WEB_URL + "/gradle.json",
                   STUDIO_LITE_RELEASES_URL=WEB_URL + "/latest.json")
 
+os.environ["STUDIO_LITE_NATIVE_DIALOGS"] = "0"     # tests patch tkinter.filedialog; the native-chooser test turns it on
 from tkinter import filedialog, messagebox  # noqa: E402
 import customtkinter as ctk  # noqa: E402
 
@@ -412,6 +413,7 @@ if util.find_keytool():
     pump(0.4)
     win = [w for w in app.winfo_children() if isinstance(w, ctk.CTkToplevel) and w not in before_tops][-1]
     entries = [w for w in walk(win) if isinstance(w, ctk.CTkEntry)]
+    check("keystore: default alias is key0", entries[0].get() == "key0", entries[0].get())
     for en, v in zip(entries, ["upload", "S3cr3t\"pa$s%", "S3cr3t\"pa$s%", "25", "Sam, Kumar", "Lite Apps", "Pune", "MH", "in"]):
         en.delete(0, "end"); en.insert(0, v)
     [w for w in walk(win) if isinstance(w, ctk.CTkButton) and w.cget("text") == "Generate .jks"][0].invoke()
@@ -707,6 +709,19 @@ check("KTS: loader after plugins, signingConfigs first in android, release uses 
       and 'release {\n            signingConfig = signingConfigs.getByName("release")' in wired
       and "initWith(getByName(\"debug\"))" in wired)
 check("KTS: running again changes nothing", sg.wire_signing(wired, kts=True) == wired)
+check("KTS: Properties imported, not java.util.Properties() inline (breaks when a 'java' extension exists)",
+      wired.startswith("import java.util.Properties\n") and "java.util.Properties()" not in wired
+      and "val keystoreProperties = Properties()" in wired)
+old_wired = wired.replace("import java.util.Properties\n\n", "").replace("= Properties()", "= java.util.Properties()")
+check("KTS: old wiring repaired", sg.repair_kts_signing(old_wired) == wired
+      and sg.repair_kts_signing(wired) == wired and sg.repair_kts_signing(kts_src) == kts_src)
+check("KTS: import goes after existing imports and @file lines",
+      sg.add_kts_import('@file:Suppress("X")\nimport a.B\n\nplugins { }\n')
+      == '@file:Suppress("X")\nimport a.B\nimport java.util.Properties\n\nplugins { }\n'
+      and sg.add_kts_import("// header\nplugins { }\n").startswith("import java.util.Properties\n\n// header"))
+check("keytool alias listing parsed", sg.keystore_aliases(
+    "Your keystore contains 2 entries\n\nkey0, Dec 5, 2026, PrivateKeyEntry, \nCertificate fingerprint (SHA-256): AA\n"
+    "upload, Dec 5, 2026, PrivateKeyEntry, \n") == ["key0", "upload"])
 groovy = "plugins {\n    id 'com.android.application'\n}\nandroid {\n    namespace 'a.b'\n    buildTypes {\n" \
          "        release {\n            minifyEnabled false // '{' in a comment\n        }\n    }\n}\n"
 gw = sg.wire_signing(groovy, kts=False)
@@ -737,11 +752,14 @@ if not os.path.isfile(jks):
 pwd = 'S3cr3t"pa$s%'
 app.signing_dialog(); pump(0.3)
 swin, entries, go = app._signing_ui
+check("signing dialog: default alias key0", entries["Key alias"].get() == "key0")
 entries["Keystore (.jks)"].delete(0, "end"); entries["Keystore (.jks)"].insert(0, jks)
 entries["Password"].insert(0, pwd)
 go(); pump(0.3)
 props = open(J("keystore.properties")).read()
-check("keystore.properties written (relative path)", "storeFile=release-key.jks" in props and "keyAlias=upload" in props
+# with keytool, the keystore made above has only the key "upload", so the wrong default alias is corrected
+check("keystore.properties written (relative path)", "storeFile=release-key.jks" in props
+      and ("keyAlias=upload" if util.find_keytool() else "keyAlias=key0") in props
       and "storePassword=" + pwd in props)
 gi = open(J(".gitignore")).read()
 check(".gitignore protects secrets", "keystore.properties" in gi and "*.jks" in gi)
@@ -754,6 +772,67 @@ check("one-click signed AAB", wait_job("build") and ":app:bundleRelease --consol
       and "app-release.aab" in build_text())
 app.build_signed("apk")
 check("one-click signed APK", wait_job("build") and ":app:assembleRelease" in build_text())
+gf = J("app", "build.gradle.kts")
+good = open(gf).read()
+open(gf, "w").write(good.replace("import java.util.Properties\n\n", "").replace(
+    "= Properties()", "= java.util.Properties()"))
+app.build_signed("bundle")
+check("signed build repairs old java.util.Properties() wiring", wait_job("build") and open(gf).read() == good
+      and ":app:bundleRelease" in build_text(), open(gf).read()[:200])
+
+# ---- native Linux file chooser (zenity / kdialog) ----
+from studio_lite import dialogs  # noqa: E402
+dlg_bin = os.path.join(BASE, "dlgbin")
+os.makedirs(dlg_bin, exist_ok=True)
+for tool in ("zenity", "kdialog"):
+    with open(os.path.join(dlg_bin, tool), "w") as f:
+        f.write("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$FAKE_DLG_ARGS\"\nsleep 0.3\n"
+                "[ -n \"$FAKE_DLG_OUT\" ] && printf '%s\\n' \"$FAKE_DLG_OUT\"\nexit \"${FAKE_DLG_RC:-0}\"\n")
+    os.chmod(os.path.join(dlg_bin, tool), 0o755)
+saved_env = {k: os.environ.get(k) for k in ("PATH", "STUDIO_LITE_NATIVE_DIALOGS", "XDG_CURRENT_DESKTOP", "DISPLAY",
+                                            "FAKE_DLG_ARGS", "FAKE_DLG_OUT", "FAKE_DLG_RC")}
+if sys.platform.startswith("linux"):
+    args_file = os.path.join(BASE, "dlg_args.txt")
+    os.environ.update(PATH=dlg_bin + os.pathsep + os.environ["PATH"], STUDIO_LITE_NATIVE_DIALOGS="1",
+                      XDG_CURRENT_DESKTOP="X-Cinnamon", FAKE_DLG_ARGS=args_file, FAKE_DLG_RC="0",
+                      FAKE_DLG_OUT=os.path.join(PROJ, "my key"), DISPLAY=os.environ.get("DISPLAY") or ":0")
+    check("Linux Mint uses zenity", dialogs.native_tool()[0] == "zenity", dialogs.native_tool())
+    ticks = []
+    app.after(100, lambda: ticks.append(1))
+    got = dialogs.ask_save_file(parent=app, initialdir=PROJ, initialfile="release-key.jks", defaultextension=".jks",
+                                filetypes=[("Keystore", "*.jks")], title="Save keystore")
+    zargs = open(args_file).read().splitlines()
+    check("zenity save: path + default extension, window kept running", got == os.path.join(PROJ, "my key.jks")
+          and ticks == [1], (got, ticks))
+    check("zenity save args", "--save" in zargs and "--confirm-overwrite" in zargs
+          and "--filename=" + os.path.join(PROJ, "release-key.jks") in zargs
+          and "--file-filter=Keystore | *.jks" in zargs and "--title=Save keystore" in zargs, zargs)
+    os.environ["FAKE_DLG_OUT"] = PROJ
+    check("zenity folder", dialogs.ask_directory(parent=app, initialdir=PROJ) == PROJ
+          and "--directory" in open(args_file).read().splitlines())
+    os.environ.update(FAKE_DLG_RC="1", FAKE_DLG_OUT="")
+    check("zenity cancel gives ''", dialogs.ask_open_file(parent=app, title="x") == "")
+    os.environ["FAKE_DLG_RC"] = "5"                 # chooser broke: fall back to the Tk dialog
+    fallback = []
+    real_open = filedialog.askopenfilename
+    filedialog.askopenfilename = lambda **k: fallback.append(k) or "/from/tk"
+    check("broken chooser falls back to Tk", dialogs.ask_open_file(parent=app, title="x") == "/from/tk"
+          and fallback and fallback[0]["parent"] is app)
+    filedialog.askopenfilename = real_open
+    check("Tk dialog: hidden files hidden by default",
+          app.tk.eval("set ::tk::dialog::file::showHiddenVar") == "0")
+    os.environ.update(XDG_CURRENT_DESKTOP="KDE", FAKE_DLG_RC="0", FAKE_DLG_OUT="/tmp/a.png")
+    got = dialogs.ask_open_file(parent=app, initialdir=PROJ, filetypes=[("Images", "*.png *.jpg")])
+    kargs = open(args_file).read().splitlines()
+    check("KDE uses kdialog", got == "/tmp/a.png" and "--getopenfilename" in kargs
+          and "*.png *.jpg|Images" in kargs, kargs)
+    for k, v in saved_env.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+os.environ["STUDIO_LITE_NATIVE_DIALOGS"] = "0"
+check("native chooser off in tests / on other systems", dialogs.native_tool() == (None, None))
 
 # ---- #9 APK analyzer ----
 apk = J("app", "build", "outputs", "apk", "release", "app-release.apk")

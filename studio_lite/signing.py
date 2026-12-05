@@ -4,10 +4,11 @@ build variants (debug / release / custom build types and flavors) and one-click 
 import os
 import re
 import tkinter as tk
-from tkinter import filedialog, messagebox
+from tkinter import messagebox
 
 import customtkinter as ctk
 
+from .dialogs import ask_open_file
 from .config import (BG_COLOR, ERROR_TEXT, PRIMARY_COLOR, PRIMARY_HOVER, SURFACE_COLOR, SURFACE_ELEVATED,
                      TEXT_PRIMARY, TEXT_SECONDARY)
 from .util import FileLoadError, find_keytool, norm_path, read_text_file, run_capture, write_text_file
@@ -18,7 +19,7 @@ MARKER = "keystoreProperties"
 KTS_LOADER = '''
 
 val keystorePropertiesFile = rootProject.file("keystore.properties")
-val keystoreProperties = java.util.Properties()
+val keystoreProperties = Properties()
 if (keystorePropertiesFile.exists()) {
     keystorePropertiesFile.inputStream().use { keystoreProperties.load(it) }
 }
@@ -55,6 +56,51 @@ GROOVY_SIGNING = '''
     }'''
 KTS_USE = '\n            signingConfig = signingConfigs.getByName("release")'
 GROOVY_USE = "\n            signingConfig signingConfigs.release"
+
+
+KTS_IMPORT = "import java.util.Properties"
+DEFAULT_ALIAS = "key0"                 # Android Studio's default key alias
+
+
+def add_kts_import(content):
+    """Add `import java.util.Properties` to a build.gradle.kts. It goes after @file: annotations and other
+    imports, before the first statement (Kotlin scripts only allow imports there). Writing
+    java.util.Properties() inline doesn't work: with a `java` extension in the project (AGP 9, the java
+    plugin...), `java` means that extension, not the package ("Unresolved reference 'util'")."""
+    if re.search(r"^\s*import\s+java\.util\.Properties\s*$", content, re.M):
+        return content
+    pos, i = 0, 0
+    lines = content.split("\n")
+    in_comment = False
+    for n, line in enumerate(lines):
+        s = line.strip()
+        if in_comment:
+            in_comment = "*/" not in s
+            continue
+        if s.startswith("/*"):
+            in_comment = "*/" not in s
+            continue
+        if not s or s.startswith("//") or s.startswith("@file:") or s.startswith("import "):
+            if s.startswith(("@file:", "import ")):
+                i = n + 1
+            continue
+        break
+    pos = len("\n".join(lines[:i])) + (1 if i else 0)
+    text = KTS_IMPORT + "\n" + ("" if i else "\n")
+    return content[:pos] + text + content[pos:]
+
+
+def keystore_aliases(listing):
+    """Key aliases from `keytool -list` output (lines like 'key0, 5 Dec 2026, PrivateKeyEntry,')."""
+    return [line.split(",", 1)[0].strip() for line in listing.splitlines()
+            if "PrivateKeyEntry" in line and "," in line]
+
+
+def repair_kts_signing(content):
+    """Fix build files wired by Studio Lite 1.0 (java.util.Properties() inline). Returns the new content."""
+    if MARKER not in content or "java.util.Properties()" not in content:
+        return content
+    return add_kts_import(content.replace("java.util.Properties()", "Properties()"))
 
 
 class SigningError(Exception):
@@ -129,7 +175,7 @@ def wire_signing(content, kts):
         edits.append((a_close, "    buildTypes {\n        release {%s\n        }\n    }\n" % use))
     for pos, text in sorted(edits, key=lambda e: e[0], reverse=True):
         content = content[:pos] + text + content[pos:]
-    return content
+    return add_kts_import(content) if kts else content
 
 
 def props_escape(value):
@@ -306,7 +352,7 @@ class SigningMixin:
         entries = {}
         default_jks = os.path.join(self.project_path, "release-key.jks")
         for row, (label, show, default) in enumerate((("Keystore (.jks)", "", default_jks if os.path.isfile(default_jks)
-                                                        else ""), ("Key alias", "", "upload"),
+                                                        else ""), ("Key alias", "", DEFAULT_ALIAS),
                                                        ("Password", "*", "")), start=1):
             tk.Label(frame, text=label, bg=BG_COLOR, fg=TEXT_SECONDARY, font=self.uf(10)).grid(
                 row=row, column=0, sticky="w", pady=4)
@@ -318,7 +364,7 @@ class SigningMixin:
             entries[label] = e
 
         def browse():
-            p = filedialog.askopenfilename(parent=win, initialdir=self.project_path,
+            p = ask_open_file(parent=win, initialdir=self.project_path,
                                            filetypes=[("Keystore", "*.jks *.keystore"), ("All files", "*")])
             if p:
                 entries["Keystore (.jks)"].delete(0, "end")
@@ -344,19 +390,50 @@ class SigningMixin:
                 rc, out = run_capture([keytool, "-list", "-keystore", jks, "-alias", alias,
                                        "-storepass:env", "SL_KEYSTORE_PASS"], timeout=30, env=env)
                 if rc != 0:
-                    error.configure(text="Keystore check failed: wrong password or alias?\n" +
-                                    (out.strip().splitlines() or [""])[-1][:160])
-                    return
+                    # the password may be right and only the alias wrong: see which aliases the keystore has
+                    rc2, listing = run_capture([keytool, "-list", "-keystore", jks, "-storepass:env",
+                                                "SL_KEYSTORE_PASS"], timeout=30, env=env)
+                    aliases = keystore_aliases(listing) if rc2 == 0 else []
+                    if len(aliases) == 1:
+                        alias = aliases[0]                       # the only key in it: use that
+                        entries["Key alias"].delete(0, "end")
+                        entries["Key alias"].insert(0, alias)
+                    elif aliases:
+                        error.configure(text="No key '%s' in this keystore. Its keys: %s" % (alias, ", ".join(aliases)))
+                        return
+                    else:
+                        error.configure(text="Keystore check failed: wrong password?\n" +
+                                        (out.strip().splitlines() or [""])[-1][:160])
+                        return
             if self.setup_signing(jks, alias, pwd):
                 win.destroy()
         ctk.CTkButton(win, text="Set Up Signing", width=130, height=30, corner_radius=4, fg_color=PRIMARY_COLOR,
                       hover_color=PRIMARY_HOVER, command=go).pack(side="right", padx=18, pady=(0, 14))
         self._signing_ui = (win, entries, go)          # used by tests
 
+    def _repair_signing_wiring(self):
+        path = self.app_build_file
+        if not path or not path.endswith(".kts"):
+            return
+        try:
+            content, enc, nl = read_text_file(path)
+        except (OSError, FileLoadError):
+            return
+        fixed = repair_kts_signing(content)
+        if fixed != content:
+            tab = self.tabs.get(norm_path(path))
+            if tab is not None and tab.is_modified():
+                return
+            write_text_file(path, fixed, enc, nl)
+            if tab is not None:
+                tab.reload()
+            self.log("Fixed the signing code in %s (import java.util.Properties)." % os.path.basename(path), "t_ok")
+
     def build_signed(self, kind="bundle"):
         """One click: signed release AAB (kind='bundle') or APK (kind='apk')."""
         if not self.require_project():
             return
+        self._repair_signing_wiring()
         if not self.signing_ready():
             if messagebox.askyesno("Release signing not set up",
                                    "Release builds need your keystore.\n\nSet up release signing now?", parent=self):

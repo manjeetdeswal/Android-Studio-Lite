@@ -6,10 +6,11 @@ import re
 import threading
 import xml.etree.ElementTree as ET
 import tkinter as tk
-from tkinter import filedialog, messagebox
+from tkinter import messagebox
 
 import customtkinter as ctk
 
+from .dialogs import ask_directory
 from .config import (BG_COLOR, BUTTON_HOVER, GRADLE_FIELDS, PRIMARY_COLOR, PRIMARY_HOVER, SKIP_DIRS,
                      SURFACE_COLOR, SURFACE_ELEVATED, TEXT_PRIMARY, TEXT_SECONDARY, save_settings)
 from .signing import build_type_of
@@ -42,7 +43,7 @@ class ProjectMixin:
     # project + tree
     # ======================================================================
     def open_project(self):
-        folder = filedialog.askdirectory(parent=self, title="Open Android project folder",
+        folder = ask_directory(parent=self, title="Open Android project folder",
                                          initialdir=self.project_path or self.settings.get("last_project") or None)
         if not folder:
             return

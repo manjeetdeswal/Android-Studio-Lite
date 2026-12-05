@@ -6,10 +6,11 @@ import subprocess
 import threading
 import time
 import webbrowser
-from tkinter import filedialog, messagebox
+from tkinter import messagebox
 
 import customtkinter as ctk
 
+from .dialogs import ask_open_file, ask_save_file
 from .config import (APP_NAME, BUTTON_HOVER, DANGER, DANGER_HOVER, IS_WIN, LOGCAT_LEVELS, NO_DEVICE, ON_ACCENT,
                      PRIMARY_COLOR, SURFACE_ELEVATED, TEXT_PRIMARY, save_settings)
 from .highlight import LOGCAT_RE
@@ -170,7 +171,7 @@ class DeviceMixin:
         if not lines:
             self.notify("Nothing to save.", "t_warn")
             return
-        path = path or filedialog.asksaveasfilename(
+        path = path or ask_save_file(
             parent=self, defaultextension=".txt", initialfile="logcat_%s.txt" % time.strftime("%Y%m%d_%H%M%S"),
             filetypes=[("Text", "*.txt"), ("All files", "*")])
         if not path:
@@ -352,7 +353,7 @@ class DeviceMixin:
             if not ans:
                 webbrowser.open(SCRCPY_URL)
                 return
-            path = filedialog.askopenfilename(parent=self, title="Choose scrcpy",
+            path = ask_open_file(parent=self, title="Choose scrcpy",
                                               filetypes=[("scrcpy", "scrcpy.exe" if IS_WIN else "scrcpy"),
                                                          ("All files", "*")])
             if not path:

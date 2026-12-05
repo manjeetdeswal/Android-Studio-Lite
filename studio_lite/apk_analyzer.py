@@ -4,10 +4,11 @@ import glob
 import os
 import tkinter as tk
 import zipfile
-from tkinter import filedialog, ttk
+from tkinter import ttk
 
 import customtkinter as ctk
 
+from .dialogs import ask_open_file
 from .config import BG_COLOR, SCROLL_THUMB, TEXT_PRIMARY, TEXT_SECONDARY
 
 TOP_FILES = 25
@@ -117,7 +118,7 @@ class ApkAnalyzerMixin:
     def analyze_apk(self, path=None):
         if path is None:
             outs = self.latest_outputs()
-            path = filedialog.askopenfilename(
+            path = ask_open_file(
                 parent=self, title="Choose an APK or AAB to analyze",
                 initialdir=os.path.dirname(outs[0]) if outs else (self.project_path or None),
                 initialfile=os.path.basename(outs[0]) if outs else "",

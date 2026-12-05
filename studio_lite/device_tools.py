@@ -8,10 +8,11 @@ import tempfile
 import threading
 import time
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import messagebox, ttk
 
 import customtkinter as ctk
 
+from .dialogs import ask_directory, ask_open_file, ask_save_file
 from .config import (BG_COLOR, BUTTON_HOVER, IS_WIN, MAX_OPEN_BYTES, NO_WINDOW, PRIMARY_COLOR, PRIMARY_HOVER,
                      SCROLL_THUMB, SURFACE_COLOR, SURFACE_ELEVATED, TEXT_PRIMARY, TEXT_SECONDARY)
 from .util import kill_process_tree, norm_path, popen_kwargs, run_capture
@@ -336,8 +337,8 @@ class DeviceToolsMixin:
             return
         name = node["path"].rstrip("/").rsplit("/", 1)[-1]
         if local is None:
-            local = (filedialog.askdirectory(parent=self, title="Save %s into folder" % name) if node["dir"] else
-                     filedialog.asksaveasfilename(parent=self, initialfile=name, title="Save %s as" % name))
+            local = (ask_directory(parent=self, title="Save %s into folder" % name) if node["dir"] else
+                     ask_save_file(parent=self, initialfile=name, title="Save %s as" % name))
         if not local:
             return
         self.notify("Copying %s..." % name)
@@ -367,7 +368,7 @@ class DeviceToolsMixin:
             return
         folder_iid = self.explorer_tree.focus() if node["dir"] else self.explorer_tree.parent(self.explorer_tree.focus())
         folder = self.explorer_nodes.get(folder_iid, node)
-        local = local or filedialog.askopenfilename(parent=self, title="Upload a file to %s" % folder["path"])
+        local = local or ask_open_file(parent=self, title="Upload a file to %s" % folder["path"])
         if not local:
             return
         name = os.path.basename(local)
