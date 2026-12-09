@@ -13,7 +13,7 @@ import subprocess
 import threading
 
 from .config import IS_WIN, NO_WINDOW
-from .util import file_uri_to_path, norm_path
+from .util import file_uri_to_path, kill_process_tree, norm_path
 
 LSP_EXTS = (".kt", ".kts")
 CHANGE_DELAY_MS = 600
@@ -77,7 +77,10 @@ class LspClient:
             self._send({"jsonrpc": "2.0", "method": "exit", "params": None}, proc)
         except OSError:
             pass
-        threading.Timer(2.0, lambda: proc.poll() is None and proc.kill()).start()
+        # then make sure it's gone, including the java it runs (on Windows the launcher is a .bat)
+        timer = threading.Timer(2.0, kill_process_tree, args=(proc,))
+        timer.daemon = True
+        timer.start()
 
     def alive(self):
         return self.proc is not None and self.proc.poll() is None

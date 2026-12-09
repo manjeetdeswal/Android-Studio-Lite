@@ -16,9 +16,9 @@ from .config import (APP_NAME, CONSOLE_COLORS, IS_WIN, MAX_TABS, MAX_TERMINAL_LI
                      NO_DEVICE, SURFACE_COLOR, TEXT_PRIMARY, UI_CANDIDATES, UI_SCALE, UI_THEME,
                      installed_fonts, load_settings, pick_font, save_settings)
 from .util import (STACK_FRAME_RE, FileLoadError, classify_line, fmt_cmd, kill_process_tree, norm_path,
-                   parse_build_link, popen_kwargs, read_text_file)
+                   parse_build_link, popen_kwargs, read_text_file, run_capture)
 from .editor import CodeEditorTab
-from . import images, tksafe, toolpaths
+from . import cleanup, images, tksafe, toolpaths
 from .layout import LayoutMixin
 from .project import ProjectMixin
 from .build import BuildMixin
@@ -41,6 +41,7 @@ from .deps import DepsMixin
 from .updates import UpdateMixin
 
 tksafe.install()      # before any Tk object exists: background threads must never finalize Tk objects
+cleanup.mark_session()  # before anything is started: every tool we start carries our session id
 
 
 #
@@ -596,17 +597,54 @@ class LiteIDE(AppearanceMixin, LayoutMixin, ProjectMixin, BuildMixin, DeviceMixi
                 return False
             if ans and not all(t.save() for t in dirty):
                 return False
+        if "build" in self.jobs and not messagebox.askyesno(
+                "Build running", "A build is still running.\n\nStop it and close Studio Lite?", parent=self):
+            return False
         self.save_session()
         self.save_layout()
-        self.stop_lsp()
-        self._ram_running = False
-        self.stop_logcat()
-        for proc in list(self.procs.values()):
-            kill_process_tree(proc)
         self.settings["last_project"] = self.project_path
         save_settings(self.settings)
+        try:
+            self.withdraw()           # disappear right away: stopping the tools can take a few seconds
+            self.update_idletasks()
+        except tk.TclError:
+            pass
+        self.stop_child_processes()
         self.destroy()
         return True
+
+    def stop_child_processes(self, grace=3.0):
+        """Stop everything we started: builds, logcat, terminal, scrcpy, SDK downloads, screen recording, the
+        language server, emulators, and the Gradle / Kotlin daemons and adb server those started.
+        Returns the pids of the background tools that were stopped."""
+        self._ram_running = False
+        self.stop_logcat()
+        rec = self.__dict__.get("recording")
+        tracked = list(self.procs.values()) + ([rec["proc"]] if rec else [])
+        self.recording = None
+        lsp = self.lsp.proc if getattr(self, "lsp", None) is not None else None
+        self.stop_lsp()                                    # asks the language server to exit
+        for proc in tracked:
+            kill_process_tree(proc)
+        self.procs.clear()
+        # emulators we started: shut them down properly (saves the quick-boot snapshot, no stale locks)
+        emus = [(name, p) for name, p in getattr(self, "emulator_procs", {}).items() if p.poll() is None]
+        adb = self.adb_path(quiet=True) if emus else None
+        running = getattr(self, "running_avds", {})
+        for name, _ in emus:
+            if adb and running.get(name):
+                run_capture([adb, "-s", running[name], "emu", "kill"], timeout=5)
+        waiting = [p for _, p in emus] + ([lsp] if lsp is not None else [])
+        cleanup.wait_exit(waiting, 10 if emus else 1.5)
+        for proc in waiting:
+            kill_process_tree(proc)
+        if cleanup.can_find_processes():
+            return cleanup.stop_pids([pid for pid, _ in cleanup.session_processes()], grace)
+        # no way to see other processes (Windows without psutil): at least stop this project's Gradle daemons
+        gradlew = os.path.join(self.project_path, "gradlew.bat" if IS_WIN else "gradlew") if self.project_path else ""
+        if os.path.isfile(gradlew):
+            run_capture([gradlew, "--stop"], timeout=30, env=self.gradle_env())
+        return []
 
 
 def main():

@@ -1829,6 +1829,62 @@ for theme, scale, name in (("Light", 125, "19_light_125"), ("Dark", 150, "20_dar
 app.settings.update(ui_theme="Dark", ui_scale=100, theme="Android Studio Dark")
 app.open_file(APP_KTS)
 
+# ---- closing stops everything Studio Lite started ----
+from studio_lite import cleanup  # noqa: E402
+session = os.environ.get(cleanup.SESSION_VAR, "")
+check("session id set for everything we start", session.startswith("%d-" % os.getpid())
+      and app.gradle_env().get(cleanup.SESSION_VAR) == session)
+if sys.platform.startswith("linux"):
+    tools_dir = os.path.join(BASE, "fake_running_tools")
+    os.makedirs(tools_dir, exist_ok=True)
+    for tool in ("java", "qemu-system-x86_64", "adb", "firefox"):
+        with open(os.path.join(tools_dir, tool), "w") as f:
+            f.write("#!/bin/sh\ntrap 'exit 0' TERM\nwhile :; do sleep 0.2; done\n")
+        os.chmod(os.path.join(tools_dir, tool), 0o755)
+
+    def start_tool(tool, *args, ours=True):
+        env = dict(os.environ)
+        if not ours:
+            env.pop(cleanup.SESSION_VAR, None)
+        return subprocess.Popen([os.path.join(tools_dir, tool)] + list(args), env=env, start_new_session=True,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    daemon = start_tool("java", "org.gradle.launcher.daemon.bootstrap.GradleDaemon", "8.9")
+    kotlin = start_tool("java", "org.jetbrains.kotlin.daemon.KotlinCompileDaemon")
+    qemu = start_tool("qemu-system-x86_64", "-avd", "Pixel")
+    adb_server = start_tool("adb", "fork-server", "server")
+    other_daemon = start_tool("java", "GradleDaemon", ours=False)         # e.g. Android Studio's
+    browser = start_tool("firefox", "https://example.invalid")             # opened by us, not a build tool
+    terminal = subprocess.Popen(["/bin/sh", "-c", "sleep 30"], **util.popen_kwargs())
+    app.procs["terminal"] = terminal
+    time.sleep(0.5)
+    found = {pid for pid, _ in cleanup.session_processes()}
+    check("finds our daemons, emulator and adb server only",
+          {daemon.pid, kotlin.pid, qemu.pid, adb_server.pid} <= found
+          and not {other_daemon.pid, browser.pid} & found, (found, daemon.pid, other_daemon.pid, browser.pid))
+    real_psutil, cleanup.psutil = cleanup.psutil, None
+    found_proc = {pid for pid, _ in cleanup.session_processes()}
+    cleanup.psutil = real_psutil
+    check("without psutil: same result from /proc", found_proc == found, (found_proc, found))
+    order = [name for _, name in cleanup.session_processes()]
+    check("emulators are stopped first", order and order[0].startswith("qemu"), order)
+    t0 = time.time()
+    stopped = app.stop_child_processes(grace=2.0)
+    for p in (daemon, kotlin, qemu, adb_server, terminal):
+        try:
+            p.wait(3)
+        except subprocess.TimeoutExpired:
+            pass
+    check("closing stops Gradle + Kotlin daemons, emulator, adb server, terminal",
+          all(p.poll() is not None for p in (daemon, kotlin, qemu, adb_server, terminal))
+          and {daemon.pid, kotlin.pid} <= set(stopped) and not app.procs,
+          [(p.args[0], p.poll()) for p in (daemon, kotlin, qemu, adb_server, terminal)])
+    check("leaves Android Studio's daemon and the browser alone", other_daemon.poll() is None and browser.poll() is None)
+    check("stopping is quick", time.time() - t0 < 8, time.time() - t0)
+    for p in (other_daemon, browser):
+        p.terminate(); p.wait(5)
+else:
+    check("stop_child_processes runs", isinstance(app.stop_child_processes(grace=1.0), list))
+
 # close
 cur = app.current_tab(); cur.text.insert("1.0", "x")
 answers["askyesnocancel"] = None

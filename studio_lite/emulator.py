@@ -247,7 +247,8 @@ class EmulatorMixin:
         self._emulator_ui = (win, ram_var, gfx_var, boot_var, save_var, audio_var, wipe_var, advice, start)
 
     def launch_emulator(self, name, args):
-        """Start the emulator on its own (it keeps running if the IDE closes) and wait until it has booted."""
+        """Start the emulator in its own process group and wait until it has booted. Closing Studio Lite shuts it
+        down (see LiteIDE.stop_child_processes)."""
         log_path = os.path.join(tempfile.gettempdir(), "studio_lite_emulator_%s.log" % re.sub(r"\W", "_", name))
         display = (self.avds.get(name) or {}).get("display", name)
         self.log("$ " + " ".join(args), "t_cmd")

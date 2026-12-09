@@ -187,6 +187,7 @@ class SdkMixin:
         except OSError as e:
             self.emit("Could not start %s: %s" % (os.path.basename(args[0]), e), "t_error")
             return -1
+        self.procs["sdk_" + str(proc.pid)] = proc          # stopped if Studio Lite closes
         try:
             proc.stdin.write(text)
             proc.stdin.close()
@@ -195,6 +196,7 @@ class SdkMixin:
         for line in proc.stdout:
             self.emit(line.rstrip("\r\n"))
         rc = proc.wait()
+        self.procs.pop("sdk_" + str(proc.pid), None)
         self.emit("--- exit code %d ---" % rc, "t_ok" if rc == 0 else "t_error")
         return rc
 
